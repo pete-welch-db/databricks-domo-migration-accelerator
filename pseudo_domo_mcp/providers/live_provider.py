@@ -291,3 +291,115 @@ class LiveProvider(DomoProvider):
                 f"&datasetId={urllib.parse.quote(dataset_id)}")
         except Exception:
             return None
+
+    # -- connection test --------------------------------------------------- #
+    def test_connection(self) -> List[Dict[str, Any]]:
+        """Call each endpoint the scan depends on ONCE (smallest page) and report
+        pass / fail / skipped per endpoint, so a failure points at the exact API
+        and credential instead of surfacing later as an empty inventory.
+
+        Never raises. Error bodies are truncated; credentials are never echoed."""
+        import urllib.error
+        rows: List[Dict[str, Any]] = []
+
+        def probe(plane, name, unlocks, fn, describe=None):
+            t0 = time.time()
+            row = {"plane": plane, "name": name, "unlocks": unlocks}
+            try:
+                res = fn()
+                row["status"] = "ok"
+                row["detail"] = describe(res) if describe else "OK"
+            except urllib.error.HTTPError as e:
+                body = ""
+                try:
+                    body = e.read().decode("utf-8", "replace")[:200]
+                except Exception:
+                    pass
+                hint = {401: "credentials rejected", 403: "not permitted (scope / user role)",
+                        404: "endpoint not found on this tenant"}.get(e.code, "")
+                row["status"] = "fail"
+                row["detail"] = f"HTTP {e.code}{' — ' + hint if hint else ''}{': ' + body if body else ''}"
+            except Exception as e:  # DNS, timeout, bad JSON, missing key...
+                row["status"] = "fail"
+                row["detail"] = f"{type(e).__name__}: {str(e)[:200]}"
+            row["ms"] = int((time.time() - t0) * 1000)
+            rows.append(row)
+            return row["status"] == "ok", (res if row["status"] == "ok" else None)
+
+        def skip(plane, name, unlocks, why):
+            rows.append({"plane": plane, "name": name, "unlocks": unlocks,
+                         "status": "skipped", "detail": why, "ms": 0})
+
+        def n(res):
+            return f"OK — {len(res)} returned" if isinstance(res, list) else "OK"
+
+        # A) public plane --------------------------------------------------
+        pub = [
+            ("DataSets", "Inventory: datasets + schemas", "/v1/datasets?limit=1"),
+            ("Streams", "Source system behind each dataset (connectors)", "/v1/streams?limit=1"),
+            ("Pages", "Dashboards", "/v1/pages?limit=1"),
+            ("Cards", "Card metadata + dataset lineage", "/v1/cards?limit=1"),
+        ]
+        if not (self.client_id and self.client_secret):
+            skip("public", "OAuth token", "Everything on the public API",
+                 "DOMO_CLIENT_ID / DOMO_CLIENT_SECRET not set")
+            for name, unlocks, _ in pub + [("Audit log", "", "")]:
+                skip("public", name, unlocks or "Usage: views + distinct users", "no OAuth token")
+        else:
+            self._token = None  # force a fresh token so a bad secret shows here
+            ok_tok, _ = probe("public", "OAuth token", "Everything on the public API",
+                              self._bearer, lambda _: f"OK — scopes: {self.scopes}")
+            for name, unlocks, path in pub:
+                if ok_tok:
+                    probe("public", name, unlocks, lambda path=path: self._public_get(path), n)
+                else:
+                    skip("public", name, unlocks, "OAuth token failed")
+            end = int(time.time() * 1000)
+            start = end - 7 * 86400 * 1000
+            if ok_tok:
+                probe("public", "Audit log", "Usage: views + distinct users",
+                      lambda: self._public_get(f"/v1/audit?start={start}&end={end}&limit=1"), n)
+            else:
+                skip("public", "Audit log", "Usage: views + distinct users", "OAuth token failed")
+
+        # B) instance plane ------------------------------------------------
+        inst = [("DataFlows (list)", "Magic ETL + SQL DataFlow inventory"),
+                ("DataFlow detail", "Transform logic (the converter's input)"),
+                ("Run history", "Usage: run count, recency, last status"),
+                ("Card export", "Beast Mode expressions -> metric views")]
+        missing = [k for k, v in (("DOMO_INSTANCE", self.instance),
+                                  ("DOMO_DEVELOPER_TOKEN", self.developer_token)) if not v]
+        if missing:
+            for name, unlocks in inst:
+                skip("instance", name, unlocks, f"{' + '.join(missing)} not set")
+            return rows
+        ok, flows = probe("instance", inst[0][0], inst[0][1],
+                          lambda: self._instance_get("/api/dataprocessing/v1/dataflows") or [], n)
+        first = (flows or [None])[0] if ok else None
+        if not first:
+            why = "no DataFlows returned" if ok else "DataFlow list failed"
+            for name, unlocks in inst[1:]:
+                skip("instance", name, unlocks, why)
+            return rows
+        fid = first.get("id")
+        ok_d, detail = probe("instance", inst[1][0], inst[1][1],
+                             lambda: self._instance_get(f"/api/dataprocessing/v1/dataflows/{fid}"),
+                             lambda d: f"OK — '{(d or {}).get('name', fid)}': "
+                                       f"{len((d or {}).get('actions') or [])} actions")
+        probe("instance", inst[2][0], inst[2][1],
+              lambda: self._instance_get(
+                  f"/api/dataprocessing/v1/dataflows/{fid}/executions?limit=1") or [], n)
+        out_id = None
+        if ok_d and detail:
+            out_id = next((o.get("dataSourceId") or o.get("id")
+                           for o in (detail.get("outputs") or []) if o), None)
+        if out_id:
+            probe("instance", inst[3][0], inst[3][1],
+                  lambda: self._instance_get(
+                      "/api/content/v1/cards?parts=metadata,properties"
+                      f"&datasetId={urllib.parse.quote(out_id)}"),
+                  lambda r: n(r) if isinstance(r, list) else "OK")
+        else:
+            skip("instance", inst[3][0], inst[3][1], "no output DataSet on the sampled DataFlow")
+        return rows
+

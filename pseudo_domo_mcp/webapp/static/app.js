@@ -120,6 +120,43 @@ async function doConnect() {
   }
 }
 
+// Test connection — probe each Domo API once (no scan) and show a per-endpoint
+// pass / fail / skipped table with what each endpoint unlocks.
+async function doTestConnection() {
+  const box = $("#conn-test"), btn = $("#btn-conn-test");
+  box.classList.remove("hidden");
+  box.innerHTML = `<div class="loading">Testing each Domo API…</div>`;
+  btn.disabled = true; btn.textContent = "Testing…";
+  try {
+    const r = await api("/api/connect/test", { method: "POST" });
+    const icon = { ok: "✓", fail: "✗", skipped: "–" };
+    const planeLabel = { public: "Public API (client ID + secret)",
+      instance: "Instance API (developer token + instance)", fixture: "Fixture", config: "Config" };
+    let lastPlane = null;
+    const rows = (r.probes || []).map(p => {
+      const head = p.plane !== lastPlane
+        ? `<tr class="ct-plane"><td colspan="4">${esc(planeLabel[p.plane] || p.plane)}</td></tr>` : "";
+      lastPlane = p.plane;
+      return head + `<tr class="ct-${p.status}">
+        <td class="ct-icon">${icon[p.status] || "?"}</td>
+        <td><b>${esc(p.name)}</b><div class="muted small">${esc(p.unlocks || "")}</div></td>
+        <td class="small">${esc(p.detail || "")}</td>
+        <td class="muted small ct-ms">${p.ms ? p.ms + " ms" : ""}</td></tr>`;
+    }).join("");
+    const summary = r.provider === "fixture"
+      ? "Fixture mode — no Domo calls are made. Switch the provider to <b>live</b> to test a real tenant."
+      : `<b>${r.passed}</b> passed · <b>${r.failed}</b> failed · <b>${r.skipped}</b> skipped` +
+        (r.failed || r.skipped ? " — anything not green won't come through in the scan. " +
+          "If the Instance API isn't available, use <b>⬆ Upload JSON</b> to add a Magic ETL export by hand." : " — ready to scan.");
+    box.innerHTML = `<div class="ct-summary ${r.ok ? "ok" : "warn"}">${summary}</div>
+      <table class="ct-table"><tbody>${rows}</tbody></table>`;
+  } catch (e) {
+    box.innerHTML = `<div class="ct-summary warn">Test failed: ${esc(String(e))}</div>`;
+  } finally {
+    btn.disabled = false; btn.textContent = "🩺 Test connection";
+  }
+}
+
 // ------------------------------------------------------------ discover -----
 function onEnterDiscover() {
   // Scan already ran during Connect; if somehow not, run it now.
@@ -454,7 +491,9 @@ function renderBuildList() {
   const list = $("#build-list");
   const all = state.buildAll || [];
   if (!all.length) { list.innerHTML = `<div class="loading">Run a Discovery Scan first.</div>`; return; }
-  const f = state.buildFilters, s = f.search.toLowerCase();
+  // Default filters: an upload from Connect renders the list before Build was ever opened.
+  const f = state.buildFilters || (state.buildFilters = { search: "", type: "", triplet: "" });
+  const s = f.search.toLowerCase();
   let items = all;
   if (f.type) items = items.filter(a => a.asset_type === f.type);
   if (f.triplet === "yes") items = items.filter(a => a.has_triplet);
@@ -771,8 +810,11 @@ async function submitUpload() {
   st.className = "up-status ok";
   st.innerHTML = `Added <b>${esc(r.name)}</b> — ${r.columns} output columns` +
     (r.schema_inferred ? " (inferred)" : "") + ". Opening…";
-  setTimeout(() => {
+  setTimeout(async () => {
     $("#upload-modal").classList.add("hidden");
+    if (state.phase !== "build") {  // uploaded from Connect: jump to Build first
+      goPhase("build"); await loadBuild();
+    }
     const asset = state.buildAll.find(a => a.triplet_lineage_id === r.triplet_lineage_id);
     if (asset) {
       const el = $(`#build-items .asset-card[data-lid="${r.triplet_lineage_id}"]`);
@@ -840,6 +882,8 @@ $("#rat-search").oninput = e => { state.ratSearch = e.target.value; renderRatTab
 $("#btn-estimate").onclick = showEstimate;
 $("#btn-config").onclick = openConfig;
 $("#btn-upload").onclick = openUpload;
+$("#btn-upload-connect").onclick = openUpload;
+$("#btn-conn-test").onclick = doTestConnection;
 $("#up-close").onclick = () => $("#upload-modal").classList.add("hidden");
 $("#up-submit").onclick = submitUpload;
 $("#cfg-close").onclick = () => $("#config-modal").classList.add("hidden");

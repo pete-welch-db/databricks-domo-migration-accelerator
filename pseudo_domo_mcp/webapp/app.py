@@ -420,6 +420,24 @@ def debug_llm() -> Any:
     return {"status": st, "reply": reply, "reachable": bool(reply)}
 
 
+@app.post("/api/connect/test")
+def connect_test() -> Dict[str, Any]:
+    """Probe every Domo API the scan uses, once, without running the scan.
+    Per-endpoint pass / fail / skipped + what each one unlocks."""
+    try:
+        provider = get_provider()
+    except KeyError as e:  # live mode with a missing env var
+        return {"provider": cfgmod.load_config().domo_provider, "ok": False,
+                "probes": [{"plane": "config", "name": "Credentials", "status": "fail",
+                            "unlocks": "Everything", "ms": 0,
+                            "detail": f"Environment variable {e} is not set."}]}
+    rows = provider.test_connection()
+    fails = sum(r["status"] == "fail" for r in rows)
+    return {"provider": cfgmod.load_config().domo_provider, "ok": fails == 0,
+            "passed": sum(r["status"] == "ok" for r in rows), "failed": fails,
+            "skipped": sum(r["status"] == "skipped" for r in rows), "probes": rows}
+
+
 @app.get("/api/config")
 def get_config() -> Dict[str, Any]:
     return cfgmod.load_config().public()

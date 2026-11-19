@@ -531,3 +531,16 @@ th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: upp
   padding: 0 6px; border-radius: 4px; border: 1px solid var(--border); margin-right: 4px; }
 .usage-tag.meas { color: var(--green); border-color: var(--c-1c3a2a); }
 .usage-tag.est { color: var(--amber); border-color: var(--c-3a3418); }
+.conn-hint { margin: 10px 0 0; }
+.conn-test { margin-top: 12px; }
+.ct-summary { padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); margin-bottom: 8px; font-size: 13px; }
+.ct-summary.ok { border-color: var(--c-1c6b3a); background: var(--c-10231a); }
+.ct-summary.warn { border-color: var(--c-5a4a1e); background: var(--c-2a2412); }
+.ct-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ct-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.ct-plane td { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; padding-top: 12px; }
+.ct-icon { width: 22px; font-weight: 700; text-align: center; }
+.ct-ok .ct-icon { color: var(--green); }
+.ct-fail .ct-icon { color: var(--red); }
+.ct-skipped .ct-icon { color: var(--muted); }
+.ct-ms { white-space: nowrap; text-align: right; }

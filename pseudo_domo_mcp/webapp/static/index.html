@@ -73,8 +73,13 @@
         <h1>Connect</h1>
         <p class="muted">Connect to your Domo tenant and run the discovery scan in one step. In <b>fixture</b> mode this uses the bundled sample estate.</p>
         <div id="connect-status" class="connect-status">Not connected.</div>
+        <div id="conn-test" class="conn-test hidden"></div>
+        <p class="muted small conn-hint">Not sure the credentials are right? <b>Test connection</b> calls each Domo API once and shows exactly which ones work, without running the scan.
+          If the DataFlow APIs aren't available, you can still <b>upload a Magic ETL JSON export</b> by hand and build from it.</p>
         <div class="phase-actions">
           <button class="btn ghost" data-prev>← Back</button>
+          <button id="btn-conn-test" class="btn ghost">🩺 Test connection</button>
+          <button id="btn-upload-connect" class="btn ghost" title="Upload a Magic ETL JSON export">⬆ Upload JSON</button>
           <button id="btn-connect" class="btn primary">🔌 Connect &amp; Scan</button>
         </div>
       </div>

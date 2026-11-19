@@ -89,3 +89,12 @@ class DomoProvider(ABC):
         _write(f"dataset_{lineage_id}_schema.json", trip["schema"])
         _write(f"card_{lineage_id}_beastmodes.json", trip.get("card") or {})
         return d
+
+    def test_connection(self) -> List[Dict[str, Any]]:
+        """Probe each API the scan depends on, once, and report per-endpoint
+        pass/fail. Default (offline providers): everything is local, so a
+        single informational row."""
+        return [{"plane": "fixture", "name": "Sample estate", "status": "ok",
+                 "unlocks": "Everything (bundled demo data, no Domo calls)",
+                 "detail": "Fixture mode makes no network calls.", "ms": 0}]
+

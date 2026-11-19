@@ -335,3 +335,82 @@ def test_orchestration_graph_and_mapping():
     for e in o["dependencies"]:
         assert e["from"] and e["to"] and e["via_dataset"]
     assert "Workflows" in o["databricks_mapping"]["target"]
+
+
+# ----- Test connection (per-endpoint probes) ------------------------------- #
+
+def _fake_urlopen(routes):
+    """urlopen stand-in: routes = {url-substring: payload | HTTP status int}."""
+    import io, json, urllib.error
+
+    class _Resp(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake(req, timeout=30):
+        url = req.full_url
+        for key, val in routes.items():
+            if key in url:
+                if isinstance(val, int):
+                    raise urllib.error.HTTPError(url, val, "err", {}, io.BytesIO(b'{"error":"x"}'))
+                return _Resp(json.dumps(val).encode())
+        raise urllib.error.HTTPError(url, 404, "nf", {}, io.BytesIO(b""))
+    return fake
+
+
+def _by_name(rows):
+    return {r["name"]: r for r in rows}
+
+
+def test_connection_all_green(monkeypatch):
+    import urllib.request
+    from pseudo_domo_mcp.providers.live_provider import LiveProvider
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen({
+        "/oauth/token": {"access_token": "t", "expires_in": 3600},
+        "/v1/datasets": [{"id": "d1"}], "/v1/streams": [], "/v1/pages": [{"id": "p"}],
+        "/v1/cards": [{"id": "c"}], "/v1/audit": [{"objectId": "d1"}],
+        "/dataflows/f1/executions": [{"state": "SUCCESS"}],
+        "/dataflows/f1": {"id": "f1", "name": "Flow", "actions": [{}, {}],
+                          "outputs": [{"dataSourceId": "d1"}]},
+        "/api/dataprocessing/v1/dataflows": [{"id": "f1"}],
+        "/api/content/v1/cards": [{"id": "c"}],
+    }))
+    rows = LiveProvider("id", "secret", instance="acme", developer_token="tok").test_connection()
+    assert all(r["status"] == "ok" for r in rows), [(r["name"], r["detail"]) for r in rows]
+    by = _by_name(rows)
+    assert {"OAuth token", "Audit log", "DataFlow detail", "Run history", "Card export"} <= set(by)
+    assert "2 actions" in by["DataFlow detail"]["detail"]
+    assert "secret" not in str(rows) and "tok" not in str(by["DataFlow detail"])
+
+
+def test_connection_bad_secret_and_no_instance(monkeypatch):
+    import urllib.request
+    from pseudo_domo_mcp.providers.live_provider import LiveProvider
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen({"/oauth/token": 401}))
+    by = _by_name(LiveProvider("id", "bad").test_connection())
+    assert by["OAuth token"]["status"] == "fail" and "401" in by["OAuth token"]["detail"]
+    assert by["DataSets"]["status"] == "skipped"
+    # no instance/developer token -> instance probes skipped with the reason
+    assert by["DataFlow detail"]["status"] == "skipped"
+    assert "DOMO_INSTANCE" in by["DataFlow detail"]["detail"]
+
+
+def test_connection_instance_404_is_reported(monkeypatch):
+    import urllib.request
+    from pseudo_domo_mcp.providers.live_provider import LiveProvider
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen({
+        "/oauth/token": {"access_token": "t"},
+        "/api/dataprocessing/v1/dataflows": 403,   # before the catch-all below
+        "api.domo.com/v1/": [],
+    }))
+    by = _by_name(LiveProvider("id", "s", instance="acme", developer_token="t").test_connection())
+    assert by["DataSets"]["status"] == "ok"
+    assert by["DataFlows (list)"]["status"] == "fail" and "403" in by["DataFlows (list)"]["detail"]
+    assert by["Run history"]["status"] == "skipped"
+
+
+def test_connect_test_endpoint_fixture():
+    from fastapi.testclient import TestClient
+    from pseudo_domo_mcp.webapp.app import app
+    r = TestClient(app).post("/api/connect/test").json()
+    assert r["ok"] is True and r["probes"][0]["plane"] == "fixture"
