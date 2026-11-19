@@ -183,6 +183,47 @@ with no network, built-in defaults apply.
 
 ## Deploy as a Databricks App
 
+### Quick deploy (recommended) — one command, AWS or Azure
+
+`databricks.yml` is a Declarative Automation Bundle that creates a **dedicated
+Lakebase instance** and the **console app** with its Lakebase, LLM endpoint and
+Domo-credential secrets attached as App resources. `deploy/deploy.sh` wraps it
+and does the steps a bundle can't (secrets, the Lakebase login role, start):
+
+```bash
+databricks auth login --host <workspace-url> --profile <name>   # once
+
+# Demo mode (built-in fixture tenant) — good first smoke test
+./deploy/deploy.sh -p <name>
+
+# Your Domo tenant — prompts for any credential not already stored
+./deploy/deploy.sh -p <name> --live --instance <domo-subdomain>
+
+# Shared/prod names (domo-migration-console + Lakebase `domo-migration`), plus the MCP app
+./deploy/deploy.sh -p <name> -t prod --live --instance <domo-subdomain> --with-mcp
+```
+
+Re-run any time; every step is idempotent (`--set-creds` re-prompts to rotate
+credentials). Needs Databricks CLI ≥ 0.270 and `jq`.
+
+**Domo credentials (secret scope `domo-migration`):**
+
+| Secret key | What it unlocks | Where to get it |
+|---|---|---|
+| `domo-client-id` / `domo-client-secret` | Public API: DataSets, cards, pages, users, **audit log (views / distinct users)** | Domo developer portal → client with scopes `data user dashboard audit account` |
+| `domo-developer-token` | Instance API: **Magic ETL / SQL DataFlow internals, run history, Beast Modes** | Domo Admin → Security → Access tokens (admin-level user) |
+
+`--instance` is the subdomain of `<instance>.domo.com`. Without the developer
+token + instance you still get the census and usage, but not the transform
+logic the converter needs.
+
+**Before you deploy:** the LLM endpoint (`llm_endpoint`, default
+`databricks-claude-sonnet-5`) must exist in the workspace — pass
+`--llm <endpoint-name>` to use a different one.
+The bundle validates cleanly on Azure Databricks.
+
+### Manual deploy (step by step)
+
 The **same codebase** runs locally *and* as a fully managed Databricks App — no
 fork. `core/runtime.py` detects the App runtime (the `DATABRICKS_APP_NAME` env
 var the platform injects) and flips a few seams; local behaviour is untouched:

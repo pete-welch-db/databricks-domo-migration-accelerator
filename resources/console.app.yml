@@ -1,0 +1,54 @@
+# Console (operator wizard). Env lives HERE, not in app.yaml: the bundle's
+# `config` overrides app.yaml and is the only place ${var.*} is resolved.
+resources:
+  apps:
+    console:
+      name: ${var.console_app_name}
+      description: Domo -> Databricks migration console (discover, rationalize, plan, build)
+      source_code_path: ..
+      config:
+        command: ["python", "-m", "pseudo_domo_mcp.webapp.app"]
+        env:
+          - name: PORT
+            value: "8000"
+          - name: PSEUDO_DOMO_PROVIDER
+            value: ${var.domo_provider}
+          - name: PSEUDO_DOMO_STORE_BACKEND
+            value: lakebase
+          - name: PSEUDO_DOMO_LAKEBASE_INSTANCE
+            value: ${resources.database_instances.lakebase.name}
+          - name: PSEUDO_DOMO_LLM_ENDPOINT
+            value_from: llm-endpoint
+          - name: DOMO_INSTANCE
+            value: ${var.domo_instance}
+          - name: DOMO_CLIENT_ID
+            value_from: domo-client-id
+          - name: DOMO_CLIENT_SECRET
+            value_from: domo-client-secret
+          - name: DOMO_DEVELOPER_TOKEN
+            value_from: domo-developer-token
+      resources:
+        - name: lakebase
+          database:
+            instance_name: ${resources.database_instances.lakebase.name}
+            database_name: databricks_postgres
+            permission: CAN_CONNECT_AND_CREATE
+        - name: llm-endpoint
+          serving_endpoint:
+            name: ${var.llm_endpoint}
+            permission: CAN_QUERY
+        - name: domo-client-id
+          secret:
+            scope: ${var.secret_scope}
+            key: domo-client-id
+            permission: READ
+        - name: domo-client-secret
+          secret:
+            scope: ${var.secret_scope}
+            key: domo-client-secret
+            permission: READ
+        - name: domo-developer-token
+          secret:
+            scope: ${var.secret_scope}
+            key: domo-developer-token
+            permission: READ

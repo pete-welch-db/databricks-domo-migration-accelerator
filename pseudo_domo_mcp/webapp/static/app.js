@@ -256,6 +256,11 @@ function assetCard(a) {
   if (a.priority && typeof a.priority.score === "number") sc.push(`<span class="chip sc pr-${a.priority.band}">pri ${a.priority.score}</span>`);
   if (a.dedup && a.dedup.is_duplicate) sc.push(`<span class="chip sc dup">⧉ duplicate</span>`);
   const scores = sc.length ? `<div class="scores">${sc.join("")}</div>` : "";
+  // Usage evidence shown inline (not just in the chip tooltip): views, distinct
+  // users, run count / recency when measured; the proxy drivers otherwise.
+  const ud = (a.usage && a.usage.drivers) || [];
+  const usageLine = ud.length
+    ? `<div class="usage-line small"><span class="usage-tag ${a.usage.is_proxy ? "est" : "meas"}">${a.usage.is_proxy ? "usage · estimated" : "usage · measured"}</span> ${esc(ud.join(" · "))}</div>` : "";
   const sig = (a.governance_signals || []).length
     ? `<details class="why"><summary>why ${a.governance}?</summary><ul>${a.governance_signals.map(x => `<li>${esc(x)}</li>`).join("")}</ul></details>` : "";
   const path = a.migration_path_label
@@ -263,7 +268,7 @@ function assetCard(a) {
   return `<div class="asset-card">
     <div class="ac-head"><span class="atype at-${a.asset_type}" ${tip(a.asset_type)}>${typeLabel(a.asset_type)}</span>
       <span class="ac-name">${esc(a.name || a.id)}</span>${gov}</div>
-    ${extra}${scores}${path}${sig}</div>`;
+    ${extra}${scores}${usageLine}${path}${sig}</div>`;
 }
 const TYPE_LABEL = { connector: "Connector", magic_etl: "Magic ETL", sql_dataflow: "SQL DataFlow",
   dataset: "DataSet", card: "Card", beast_mode: "Beast Mode", page: "Page" };
@@ -306,7 +311,8 @@ function renderRatTable() {
     return `<tr>
       <td><div class="rat-name">${esc(r.name || r.asset_id)}</div>
         <div class="muted small">${typeLabel(r.asset_type)}${r.governance && r.governance !== "n/a" ? " · " + r.governance : ""}</div></td>
-      <td class="rat-scores">${scores}</td>
+      <td class="rat-scores">${scores}${r.usage_drivers && r.usage_drivers.length
+        ? `<div class="usage-line small"><span class="usage-tag ${r.usage_measured ? "meas" : "est"}">${r.usage_measured ? "measured" : "estimated"}</span> ${esc(r.usage_drivers.join(" · "))}</div>` : ""}</td>
       <td>${dsel}</td>
       <td>${ssel}</td>
       <td><input class="rat-rat" data-id="${esc(r.asset_id)}" type="text" value="${esc(cur.rationale || "")}" placeholder="rationale…" /></td>
@@ -526,7 +532,7 @@ async function loadAnalyze() {
 }
 function renderGraph(g) {
   const lanes = ["bronze", "silver", "gold"];
-  const laneColor = { bronze: "#b87333", silver: "#9aa7b4", gold: "#e3b23c" };
+  const laneColor = { bronze: "var(--bronze)", silver: "var(--silver)", gold: "var(--gold)" };
   const LANE_W = 250, NODE_W = 200, NODE_H = 52, GAP_Y = 20, TOP = 46, PAD = 20;
   const byLane = { bronze: [], silver: [], gold: [] };
   g.nodes.forEach(n => (byLane[n.layer] || byLane.silver).push(n));
@@ -542,16 +548,16 @@ function renderGraph(g) {
     for (const k in a) e.setAttribute(k, a[k]); if (txt != null) e.textContent = txt; return e; };
   lanes.forEach((lane, li) => {
     const x = PAD + li * LANE_W;
-    svg.appendChild(mk("text", { x: x + LANE_W / 2, y: 26, "text-anchor": "middle", class: "lane-label", fill: laneColor[lane] }, lane.toUpperCase()));
-    if (li > 0) svg.appendChild(mk("line", { x1: x, y1: 36, x2: x, y2: height - 8, stroke: "#1c2330", "stroke-width": 1 }));
+    svg.appendChild(mk("text", { x: x + LANE_W / 2, y: 26, "text-anchor": "middle", class: "lane-label", style: `fill:${laneColor[lane]}` }, lane.toUpperCase()));
+    if (li > 0) svg.appendChild(mk("line", { x1: x, y1: 36, x2: x, y2: height - 8, class: "lane-div", "stroke-width": 1 }));
   });
   g.edges.forEach(e => { const a = pos[e.from], b = pos[e.to]; if (!a || !b) return;
     const x1 = a.x + NODE_W, y1 = a.y + NODE_H / 2, x2 = b.x, y2 = b.y + NODE_H / 2, mx = (x1 + x2) / 2;
     svg.appendChild(mk("path", { d: `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`, class: "edge" })); });
-  g.nodes.forEach(n => { const p = pos[n.id]; if (!p) return; const col = laneColor[n.layer] || "#9aa7b4";
+  g.nodes.forEach(n => { const p = pos[n.id]; if (!p) return; const col = laneColor[n.layer] || "var(--silver)";
     const grp = mk("g", {});
-    grp.appendChild(mk("rect", { x: p.x, y: p.y, width: NODE_W, height: NODE_H, rx: 8, fill: "#141b24", stroke: n.review ? "#f85149" : col, "stroke-width": 1.6 }));
-    grp.appendChild(mk("rect", { x: p.x, y: p.y, width: 4, height: NODE_H, rx: 2, fill: col }));
+    grp.appendChild(mk("rect", { x: p.x, y: p.y, width: NODE_W, height: NODE_H, rx: 8, class: "node-box", style: `stroke:${n.review ? "var(--red)" : col}`, "stroke-width": 1.6 }));
+    grp.appendChild(mk("rect", { x: p.x, y: p.y, width: 4, height: NODE_H, rx: 2, style: `fill:${col}` }));
     grp.appendChild(mk("text", { x: p.x + 14, y: p.y + 21, class: "node-title" }, n.label));
     grp.appendChild(mk("text", { x: p.x + 14, y: p.y + 38, class: "node-detail" }, trunc(n.detail || n.name || "", 30)));
     svg.appendChild(grp); });
@@ -850,4 +856,25 @@ $("#map-table").onchange = e => { state.mapTable = e.target.value; state.mapOver
   refreshPills();
   fillConfigureForm();
   renderRail();
+})();
+
+
+// ---------------------------------------------------------------- theme --
+// Light/dark toggle. The initial theme is set in index.html before first paint
+// (saved choice, else the OS preference); this wires the button and saves it.
+(function initThemeToggle() {
+  const btn = document.getElementById("btn-theme");
+  if (!btn) return;
+  const sync = () => {
+    const light = document.documentElement.getAttribute("data-theme") === "light";
+    btn.textContent = light ? "☾" : "☀";
+    btn.title = light ? "Switch to dark mode" : "Switch to light mode";
+  };
+  btn.addEventListener("click", () => {
+    const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", next);
+    try { localStorage.setItem("pdm-theme", next); } catch (e) {}
+    sync();
+  });
+  sync();
 })();

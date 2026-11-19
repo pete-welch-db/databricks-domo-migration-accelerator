@@ -1,0 +1,5 @@
+resources:
+  database_instances:
+    lakebase:
+      name: ${var.lakebase_instance}
+      capacity: ${var.lakebase_capacity}

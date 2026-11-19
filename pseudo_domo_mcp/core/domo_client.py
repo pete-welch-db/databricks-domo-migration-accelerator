@@ -17,6 +17,16 @@ from ..providers.base import DomoProvider
 from ..providers.fixture_provider import FixtureProvider
 
 
+# Placeholders the deploy bundle uses when a value isn't supplied (Apps env vars
+# can't be empty, and secrets get "not-set" in demo mode) — treat as unset.
+_UNSET = {"", "none", "not-set"}
+
+
+def _env(name: str) -> str:
+    v = os.environ.get(name, "").strip()
+    return "" if v.lower() in _UNSET else v
+
+
 @lru_cache(maxsize=1)
 def get_provider() -> DomoProvider:
     mode = os.environ.get("PSEUDO_DOMO_PROVIDER", "fixture").lower()
@@ -27,8 +37,8 @@ def get_provider() -> DomoProvider:
             client_secret=os.environ["DOMO_CLIENT_SECRET"],
             # Instance plane (dataflow internals + Beast Mode export) — optional
             # until you need the transform triplet; census works without it.
-            instance=os.environ.get("DOMO_INSTANCE", ""),
-            developer_token=os.environ.get("DOMO_DEVELOPER_TOKEN", ""),
+            instance=_env("DOMO_INSTANCE"),
+            developer_token=_env("DOMO_DEVELOPER_TOKEN"),
         )
     fixtures = os.environ.get("PSEUDO_DOMO_FIXTURES")
     return FixtureProvider(fixtures) if fixtures else FixtureProvider()
