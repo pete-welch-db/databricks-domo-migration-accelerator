@@ -35,7 +35,12 @@ def transpile_lineage(lineage_id: str,
     and artifact paths. The gold view is schema-parity-matched to the Domo
     DataSet contract so the connector swap is transparent to every bound card.
     """
-    p = get_provider()
+    return transpile_with(get_provider(), lineage_id, industry=industry, out_dir=out_dir)
+
+
+def transpile_with(p, lineage_id: str, industry: str = "automotive",
+                   out_dir: Optional[str] = None) -> Dict[str, Any]:
+    """transpile_lineage against an explicit provider (not an MCP tool)."""
 
     # Locate the dataflow to derive value-driver metadata for the report.
     df = next((d for d in p.list_dataflows()

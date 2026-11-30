@@ -41,13 +41,14 @@ def _now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
-def _transpile(lineage_id: str) -> Optional[Dict[str, Any]]:
+def _transpile(lineage_id: str, provider=None) -> Optional[Dict[str, Any]]:
     """Run the deterministic transpiler quietly; None if there's no triplet."""
-    from ..tools.transpile import transpile_lineage
+    from ..core.domo_client import get_provider
+    from ..tools.transpile import transpile_with
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
-            res = transpile_lineage(lineage_id)
+            res = transpile_with(provider or get_provider(), lineage_id)
     except Exception as e:  # noqa: BLE001 — a bad flow mustn't sink the package
         return {"error": f"{type(e).__name__}: {e}"}
     return None if res.get("error") else res
@@ -66,7 +67,7 @@ def build_package(project: Dict[str, Any], plan: Dict[str, Any],
         for f in project["flows"]:
             if not f.get("lineage_id"):
                 continue
-            d = _transpile(f["lineage_id"])
+            d = _transpile(f["lineage_id"], provider)
             if d and provider is not None:
                 # Keep the original Domo expressions next to the translations.
                 try:

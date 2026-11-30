@@ -117,6 +117,18 @@ supported SLA (the tool is beta and best effort).
 
 ---
 
+### 4.7 Projects, intake docs and simpler Domo auth (2026-11-30)
+
+| ID | Requirement | Status | Acceptance criteria |
+|---|---|---|---|
+| FR-P1 | Group the estate into one project per Domo page with its full upstream lineage (cards → DataSets → flows → sources → connectors), shared assets and gaps. | ✅ | `core/projects.py`; Projects step; `list_projects` / `get_project`. |
+| FR-P2 | Per-project plan: target catalog/schema (no global default), language, wave, build mode, status. | ✅ | `projects` collection; Create requires a target. |
+| FR-P3 | Per-project intake package for Genie Code (REQUIREMENTS.md, DESIGN.md, project.json, prompt) published to a workspace folder. | ✅ | `core/intake.py`; `generate_intake_docs`; Projects → Publish. |
+| FR-P4 | Two build paths: build here (transpiler + optional LLM) or hand off to Genie Code. | ✅ | Projects step build-mode toggle. |
+| FR-C7 | Connect with the instance name + one access token, entered in the console; no OAuth client, CLI or redeploy. | 🟡 | Token mode on documented Product APIs; tested against simulated responses, **not yet on a real tenant**. |
+| FR-D4 | Persistence is not user-configurable in an App (the bundle provisions Lakebase). | ✅ | Removed from Config. |
+| FR-D5 | Realistic seeded demo tenant. | ✅ | `pseudo_domo_mcp/demo/`; `PSEUDO_DOMO_PROVIDER=demo`. |
+
 ## 5. Non-functional requirements
 
 | ID | Requirement | Status |
