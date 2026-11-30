@@ -231,8 +231,14 @@ def get_project(provider, project_id: str) -> Optional[Dict[str, Any]]:
 
 
 # -- per-project decisions --------------------------------------------------- #
-def get_plan(project_id: str) -> Dict[str, Any]:
-    rec = store.get_store().get("projects", project_id) or {}
+def all_plans() -> Dict[str, Dict[str, Any]]:
+    """Every saved plan in one store read (the Projects list needs them all)."""
+    return {r.get("project_id"): r for r in store.get_store().list("projects") if r.get("project_id")}
+
+
+def get_plan(project_id: str, rec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    if rec is None:
+        rec = store.get_store().get("projects", project_id) or {}
     return {"project_id": project_id, "catalog": rec.get("catalog", ""),
             "schema": rec.get("schema", ""), "language": rec.get("language", "sql"),
             "wave": rec.get("wave", ""), "build_mode": rec.get("build_mode", "genie_code"),

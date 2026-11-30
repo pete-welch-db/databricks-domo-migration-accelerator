@@ -101,3 +101,16 @@ def test_project_api_endpoints(monkeypatch, tmp_path):
     assert {"REQUIREMENTS.md", "DESIGN.md", "GENIE_CODE_PROMPT.md"} <= set(prev["files"])
     assert c.post("/api/domo/connect", json={"instance": "bad host", "token": "t"}).status_code == 400
     get_provider.cache_clear()
+
+
+def test_scan_never_calls_the_llm(monkeypatch):
+    """Connect/scan must stay fast in an App with a serving endpoint attached."""
+    from pseudo_domo_mcp.core import llm
+    from pseudo_domo_mcp.tools import assessment
+    monkeypatch.setattr(llm, "enabled", lambda: True)
+
+    def boom(*a, **k):
+        raise AssertionError("LLM called during the scan")
+    monkeypatch.setattr(llm, "_chat", boom)
+    res = assessment.domo_assess("dataflows")
+    assert res["assessments"] and all(a["governance_rationale"] for a in res["assessments"])

@@ -119,8 +119,9 @@ def list_projects() -> Dict[str, Any]:
     """Every Domo page as a migration project (page + cards + datasets +
     flows + connectors), with each project's saved plan."""
     res = projmod.build_projects(get_provider())
+    plans = projmod.all_plans()
     for p in res["projects"]:
-        p["plan"] = projmod.get_plan(p["project_id"])
+        p["plan"] = projmod.get_plan(p["project_id"], plans.get(p["project_id"], {}))
         p.pop("edges", None)
     return res
 

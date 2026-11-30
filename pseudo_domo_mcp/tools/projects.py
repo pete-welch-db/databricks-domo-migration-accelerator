@@ -22,8 +22,9 @@ def list_projects() -> Dict[str, Any]:
     connectors behind the sources, shared assets, gaps, and the saved plan.
     Sorted by page views. Also returns flows/cards no page reaches."""
     res = projmod.build_projects(get_provider())
+    plans = projmod.all_plans()
     for p in res["projects"]:
-        p["plan"] = projmod.get_plan(p["project_id"])
+        p["plan"] = projmod.get_plan(p["project_id"], plans.get(p["project_id"], {}))
         p.pop("edges", None)
         p.pop("datasets", None)
     return res
