@@ -109,11 +109,12 @@ def domo_discover(scope: str = "summary") -> Dict[str, Any]:
             "dataflows": _split(df_gov),
         },
         "source_systems": p.source_systems(),
+        "source": _source_label(),
         "note": (
             "Governed vs. shadow is INFERRED from source/connector type, "
             "writeback, owner, and cadence (Domo's API has no governance "
-            "field). Synthetic census (provider=fixture); Magic ETL internals "
-            "+ Beast Mode expressions require the dataflow/card export."
+            "field). Magic ETL internals + Beast Mode expressions require the "
+            "dataflow/card export (instance API or upload)."
         ),
     }
 
@@ -121,3 +122,20 @@ def domo_discover(scope: str = "summary") -> Dict[str, Any]:
         return {"summary": summary, "datasets": datasets, "dataflows": dataflows,
                 "cards": cards, "pages": pages}
     return summary
+
+
+def _source_label() -> str:
+    """Where this census came from — so nobody mistakes sample data for a
+    customer's estate (or vice versa)."""
+    from ..core.domo_client import provider_mode
+    mode = provider_mode()
+    if mode == "fixture":
+        return "fixture (built-in sample tenant)"
+    if mode == "snapshot":
+        from ..core import snapshot
+        idx = snapshot.latest_index()
+        if not idx:
+            return "snapshot (none stored yet)"
+        return f"snapshot {idx['snapshot_id']} of {idx['source']}, taken {idx['taken_at']}"
+    return "live Domo tenant"
+
