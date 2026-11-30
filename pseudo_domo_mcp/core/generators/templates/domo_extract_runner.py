@@ -23,7 +23,7 @@ Landing modes (job parameter `landing`):
   public_csv Optional: one full CSV per DataSet via the public API
              (GET /v1/datasets/{id}/data), if an OAuth client is configured.
 
-Every run writes `_manifest.json` per DataSet (rows landed, files, Domo's row
+Every run writes a manifest per DataSet (under `_manifests/`) (rows landed, files, Domo's row
 count) so the bronze tables can be checked against Domo.
 
 PDP: the export only returns rows the token's user may see. Use an admin /
@@ -172,7 +172,10 @@ def run(plan, token, landing="volume", volume_root="", s3_root="", region="",
         if res.get("rows_landed") is not None and ds.get("rows") is not None:
             res["row_match"] = res["rows_landed"] == ds["rows"]
         if landing != "s3_export" and res.get("path"):
-            (writer or _fs_writer)(f"{res['path']}/_manifest.json", json.dumps(res, indent=2))
+            # Outside the data folder, so Auto Loader never reads it as a row.
+            kind = "baseline" if ds["strategy"] == "baseline" else "extract"
+            (writer or _fs_writer)(f"{volume_root.rstrip('/')}/_manifests/{kind}/{ds['slug']}/run={run_id}.json",
+                                   json.dumps(res, indent=2))
         results.append(res)
     return {"run_id": run_id, "landing": landing, "results": results,
             "ok": all(r["status"] == "ok" for r in results)}

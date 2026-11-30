@@ -143,11 +143,13 @@ def _bronze_sql(xp: Dict[str, Any]) -> str:
         casts = ",\n  ".join(f"CAST(`{c['name']}` AS {_TYPES.get(str(c['type']).upper(), 'STRING')}) AS `{c['name']}`"
                              for c in cols) or "*"
         opts = f"format => '{fmt}'" + (", header => true" if fmt == "csv" else "") + \
+               (", pathGlobFilter => 'part-*.json'" if fmt == "json" else "") + \
                ", schemaEvolutionMode => 'rescue'"
         L += [f"-- {d['name']} ({d['strategy']}: {d['reason']}; Domo rows: {d.get('rows')})",
               f"CREATE OR REFRESH STREAMING TABLE {prefix}_{d['slug']}",
               f"  COMMENT 'Landed from Domo DataSet {d['id']} ({d['name']}).'",
-              f"AS SELECT\n  {casts},\n  _metadata.file_path AS _domo_source_file",
+              f"AS SELECT\n  {casts},\n  _rescued_data,  -- values that didn't fit the Domo schema\n"
+              f"  _metadata.file_path AS _domo_source_file",
               f"FROM STREAM read_files('{src}', {opts});", ""]
     return "\n".join(L)
 

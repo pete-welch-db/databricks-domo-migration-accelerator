@@ -61,7 +61,8 @@ def test_artifacts_are_valid_and_typed():
     assert yaml.safe_load(files["extract/databricks.yml"])["include"] == ["domo_extract.job.yml"]
     sql = files["extract/bronze_domo.sql"]
     assert "read_files('/Volumes/mfg/proj/domo_landing/extract/" in sql and "CAST(" in sql
-    assert "brz_domo_" in sql and "baseline_domo_" in sql
+    assert "brz_domo_" in sql and "baseline_domo_" in sql and "pathGlobFilter => 'part-*.json'" in sql
+    assert "_rescued_data" in sql
     assert "row_match" in files["extract/reconcile.sql"]
     plan = json.loads(files["extract/datasets.json"])
     assert plan["instance"] == "acme" and any(d.get("columns") for d in plan["datasets"])
@@ -103,7 +104,8 @@ def test_runner_volume_pages_and_manifest(monkeypatch, tmp_path):
     assert r["rows_landed"] == 3 and r["row_match"] and len(r["files"]) == 2
     first = open(r["files"][0]).read().splitlines()
     assert json.loads(first[0]) == {"a": 1, "b": "x"}
-    assert os.path.exists(os.path.join(r["path"], "_manifest.json"))
+    assert not any(n.startswith("_") for n in os.listdir(r["path"]))   # data folder holds only parts
+    assert os.path.isdir(os.path.join(str(tmp_path), "_manifests", "extract", "uploads"))
     assert all(c[1].startswith("https://acme.domo.com/api/query/v1/execute/export/ds1") for c in calls)
 
 
