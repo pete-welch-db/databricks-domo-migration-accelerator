@@ -24,7 +24,8 @@ from fastapi import FastAPI, Body, UploadFile, File, Form
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from ..core.domo_client import get_provider
+from ..core.domo_client import get_provider, provider_mode
+from ..core import snapshot
 from ..core import runtime
 from ..core import config as cfgmod
 from ..core import gitlink
@@ -87,7 +88,22 @@ def inventory(asset_type: str = "", search: str = "") -> Dict[str, Any]:
                 "counts_by_type": inv["counts_by_type"]})
         except Exception:
             pass  # persistence must never block discovery
+        # Persist the raw Domo output (census, usage, run history, triplets) as
+        # a snapshot the MCP server / Genie Code read from. Runs in the
+        # background so the scan never waits on per-flow triplet reads. A
+        # snapshot-mode console is already replaying one, so don't re-save it.
+        mode = provider_mode()
+        if mode != "snapshot":
+            snapshot.capture_in_background(
+                get_provider(), source=mode,
+                instance=os.environ.get("DOMO_INSTANCE", ""))
     return inv
+
+
+@app.get("/api/snapshot")
+def snapshot_status() -> Dict[str, Any]:
+    """The stored Domo snapshot (latest metadata + whether a capture is running)."""
+    return snapshot.status()
 
 
 @app.get("/api/history")

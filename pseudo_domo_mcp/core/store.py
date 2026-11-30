@@ -14,6 +14,12 @@ backend. The store records:
   * asset_status   — per-asset migration status (assessed / drafted / built / deployed)
   * mappings       — accepted industry-model column mappings (human decisions)
   * bundles        — generated bundle registry (path, pipeline, target, deployed)
+  * snapshots      — the raw Domo API output captured by a scan (census, usage,
+                     run history, Magic ETL / SQL / Beast Mode triplets), keyed
+                     by snapshot id; `snapshot_index["latest"]` points at the
+                     newest one. This is what the MCP server reads.
+  * uploads        — manually uploaded Magic ETL triplets (durable in an App,
+                     where local disk is ephemeral)
 
 The Lakebase backend is written against psycopg (v3). If it's unavailable or the
 instance can't be reached, callers fall back to local so a DB hiccup never
@@ -28,7 +34,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from functools import lru_cache
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 # Recycle a Lakebase connection before its 1-hour OAuth token expires.
 _CONN_MAX_AGE_S = 2700  # 45 min
@@ -39,7 +45,8 @@ _LOCAL_PATH = os.path.join(_REPO_ROOT, ".pseudo_domo_state.json")
 # Every table prefixed to stay tidy in a shared Lakebase (matches common
 # Lakebase conventions of namespacing app tables).
 _TABLES = ("scans", "asset_status", "mappings", "bundles",
-           "filter_sets", "rationalizations", "config")
+           "filter_sets", "rationalizations", "config",
+           "snapshots", "snapshot_index", "uploads")
 
 
 class StateStore(ABC):
@@ -49,6 +56,10 @@ class StateStore(ABC):
     def put(self, collection: str, key: str, record: Dict[str, Any]) -> None: ...
     @abstractmethod
     def list(self, collection: str) -> List[Dict[str, Any]]: ...
+    @abstractmethod
+    def get(self, collection: str, key: str) -> Optional[Dict[str, Any]]: ...
+    @abstractmethod
+    def delete(self, collection: str, key: str) -> bool: ...
     @abstractmethod
     def backend(self) -> str: ...
 
@@ -87,6 +98,18 @@ class LocalStore(StateStore):
     def list(self, collection):
         d = self._read().get(collection, [])
         return d if isinstance(d, list) else list(d.values())
+
+    def get(self, collection, key):
+        d = self._read().get(collection, {})
+        return d.get(key) if isinstance(d, dict) else None
+
+    def delete(self, collection, key):
+        with self._lock:
+            d = self._read(); c = d.get(collection, {})
+            if not isinstance(c, dict) or key not in c:
+                return False
+            del c[key]; self._write(d)
+            return True
 
     def backend(self):
         return "local"
@@ -189,6 +212,24 @@ class LakebaseStore(StateStore):
             with self._conn.cursor() as cur:
                 cur.execute(f"SELECT record FROM pseudo_domo_{collection} ORDER BY ts")
                 return [r[0] for r in cur.fetchall()]
+
+    def get(self, collection, key):
+        with self._lock:
+            if self._connect() is None:
+                return self._fallback.get(collection, key)
+            with self._conn.cursor() as cur:
+                cur.execute(f"SELECT record FROM pseudo_domo_{collection} WHERE key = %s",
+                            (key,))
+                row = cur.fetchone()
+                return row[0] if row else None
+
+    def delete(self, collection, key):
+        with self._lock:
+            if self._connect() is None:
+                return self._fallback.delete(collection, key)
+            with self._conn.cursor() as cur:
+                cur.execute(f"DELETE FROM pseudo_domo_{collection} WHERE key = %s", (key,))
+                return cur.rowcount > 0
 
     def backend(self):
         return "lakebase" if self._ok else "local (lakebase unavailable)"
