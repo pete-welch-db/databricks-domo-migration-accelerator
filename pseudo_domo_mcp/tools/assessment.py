@@ -8,7 +8,6 @@ from ..core.domo_client import get_provider
 from ..core import classifier
 from ..core import governance
 from ..core import scoring
-from ..core import llm
 
 __all__ = ["domo_assess"]
 
@@ -71,11 +70,10 @@ def domo_assess(scope: str = "dataflows") -> Dict[str, Any]:
         # INFER governance from API-observable signals (source type, writeback,
         # owner shape, cadence) — do NOT trust a pre-tagged field.
         gov = governance.infer(df, input_ds)
-        # OPTIONAL: an LLM can add a plain-language rationale (falls back to the
-        # raw signals when the LLM is not configured — never blocks).
-        rationale = llm.explain_governance(
-            df.get("name", ""), gov["signals"], gov["governance"],
-            fallback="") if llm.enabled() else ""
+        # Deterministic rationale from the signals. The scan must never wait on
+        # an LLM: calling one per dataflow here made Connect take minutes in an
+        # App with a serving endpoint attached (one serial call per flow).
+        rationale = "; ".join(gov["signals"])
         assessed.append({
             "dataflow_id": df["id"],
             "name": df.get("name"),

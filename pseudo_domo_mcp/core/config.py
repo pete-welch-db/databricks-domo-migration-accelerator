@@ -28,17 +28,19 @@ _CONFIG_PATH = os.path.join(_REPO_ROOT, ".pseudo_domo_config.json")
 
 @dataclass
 class AppConfig:
-    # Target Databricks objects for generated pipelines.
-    catalog: str = "domo_migration"
-    schema: str = "aftermarket"
+    # NOTE: there is no global target catalog/schema. Each migration project
+    # (and each asset built on its own) sets its own target — see
+    # core/projects.py and the Create step.
     # Databricks workspace. The CLI profile encodes host + auth; the host is
     # also surfaced explicitly for display and the App/API deploy path.
     databricks_profile: str = ""
     databricks_host: str = ""               # https://<workspace>.cloud.databricks.com
-    # Domo provider selection + OAuth client id (secret stays in env).
-    domo_provider: str = "fixture"          # "fixture" | "live"
-    domo_client_id: str = ""
-    domo_api_host: str = "https://api.domo.com"
+    # Domo source. "demo" = built-in realistic demo tenant, "fixture" = the
+    # small test tenant, "live" = your Domo, "snapshot" = replay the last scan.
+    # Live needs only the instance + ONE access token (Connect step); the token
+    # is stored in the App's secret scope (or process env locally), never here.
+    domo_provider: str = "demo"
+    domo_instance: str = ""                 # e.g. "acme" for acme.domo.com
     # Generated-pipeline language: SDP in SQL or Python notebooks.
     pipeline_language: str = "sql"          # "sql" | "python"
     # Which industry data model(s) to draft-map onto (universal; references the
@@ -47,9 +49,13 @@ class AppConfig:
     # Optional version control for generated bundles (token stays in env).
     git_provider: str = ""                  # "" | "github" | "azure_devops"
     git_repo: str = ""                      # owner/name  OR  org/project/repo
-    # Persistence backend for scan history / migration status / mappings.
-    store_backend: str = "local"            # "local" | "lakebase"
-    lakebase_instance: str = ""             # Lakebase instance name (if used)
+    # Where per-project intake docs (REQUIREMENTS / DESIGN) are published.
+    intake_workspace_root: str = "/Workspace/Shared/domo-migration/projects"
+    # Persistence is NOT user-configurable: a deployed App always uses the
+    # Lakebase instance its bundle provisions (env); a local run uses a JSON
+    # file unless PSEUDO_DOMO_STORE_BACKEND / _LAKEBASE_INSTANCE are exported.
+    store_backend: str = "local"
+    lakebase_instance: str = ""
     # OPTIONAL LLM enhancement via a Databricks model serving endpoint. Empty =
     # off (tool stays fully deterministic/offline). Token from DATABRICKS_TOKEN.
     llm_endpoint: str = ""                  # serving endpoint name
@@ -58,7 +64,11 @@ class AppConfig:
         """Config safe to send to the browser (no secrets are stored here,
         but we still surface whether required tokens are present in env)."""
         d = asdict(self)
-        d["domo_secret_present"] = bool(os.environ.get("DOMO_CLIENT_SECRET"))
+        d["domo_token_present"] = os.environ.get("DOMO_DEVELOPER_TOKEN", "").strip().lower() \
+            not in ("", "none", "not-set")
+        from .runtime import is_app as _is_app
+        d["store"] = "Lakebase (provisioned by the bundle)" if _is_app() else (
+            "Lakebase" if self.store_backend == "lakebase" else "local file")
         d["git_token_present"] = bool(os.environ.get("GIT_TOKEN"))
         d["deploy_ready"] = bool(self.databricks_profile)
         # Mirror llm.enabled(): in an App the SP token is minted via the SDK, so
@@ -109,11 +119,11 @@ def load_config() -> AppConfig:
     # Environment overrides (keep parity with the MCP server env). In an App
     # these carry the infra config (store backend, Lakebase instance, serving
     # endpoint, host) injected via app.yaml + the App runtime.
-    cfg.catalog = os.environ.get("PSEUDO_DOMO_CATALOG", cfg.catalog)
-    cfg.schema = os.environ.get("PSEUDO_DOMO_SCHEMA", cfg.schema)
     cfg.databricks_profile = os.environ.get("DATABRICKS_CONFIG_PROFILE",
                                             cfg.databricks_profile)
     cfg.domo_provider = os.environ.get("PSEUDO_DOMO_PROVIDER", cfg.domo_provider)
+    if os.environ.get("DOMO_INSTANCE", "").strip().lower() not in ("", "none", "not-set"):
+        cfg.domo_instance = cfg.domo_instance or os.environ["DOMO_INSTANCE"].strip()
     cfg.store_backend = os.environ.get("PSEUDO_DOMO_STORE_BACKEND", cfg.store_backend)
     cfg.lakebase_instance = os.environ.get("PSEUDO_DOMO_LAKEBASE_INSTANCE",
                                            cfg.lakebase_instance)

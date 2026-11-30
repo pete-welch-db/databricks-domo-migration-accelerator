@@ -33,8 +33,8 @@ variables:
     description: Model serving endpoint used for optional LLM recommendations (must exist in the workspace)
     default: databricks-claude-sonnet-5
   domo_provider:
-    description: "'fixture' = built-in demo data; 'live' = your Domo tenant via API"
-    default: fixture
+    description: "'demo' = built-in demo tenant; 'fixture' = small test tenant; 'live' = your Domo (connect in the console)"
+    default: demo
   domo_instance:
     description: "Domo instance subdomain (the 'acme' in acme.domo.com); needed for Magic ETL internals, run history and Beast Modes; 'none' = not set"
     default: none

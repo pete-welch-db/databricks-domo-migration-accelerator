@@ -362,25 +362,67 @@ def _by_name(rows):
     return {r["name"]: r for r in rows}
 
 
+_TOKEN_ROUTES = {
+    "/api/search/v1/query": {"totalResultCount": 3, "searchObjects": [{"databaseId": "d1"}]},
+    "/api/data/v3/datasources/d1": {"name": "Orders", "rowCount": 5, "displayType": "Salesforce"},
+    "/schema/indexed": {"tables": [{"columns": [{"name": "a", "type": "STRING"}]}]},
+    "/api/content/v1/datasources/d1/cards": [{"id": "c"}],
+    "/api/content/v1/pages/d1/cards": [{"id": "c"}],
+    "/api/query/v1/functions/search": {"totalHits": 2, "results": [], "hasMore": False},
+    "/api/audit/v1/user-audits": [{"objectId": "d1"}],
+    "/dataflows/f1/executions": [{"state": "SUCCESS"}],
+    "/dataflows/f1": {"id": "f1", "name": "Flow", "actions": [{}, {}],
+                      "outputs": [{"dataSourceId": "d1"}]},
+    "/api/dataprocessing/v1/dataflows": [{"id": "f1"}],
+}
+
+
 def test_connection_all_green(monkeypatch):
+    """Token mode: instance + ONE access token covers every family."""
+    import urllib.request
+    from pseudo_domo_mcp.providers.live_provider import LiveProvider
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen(dict(_TOKEN_ROUTES)))
+    rows = LiveProvider("", "", instance="acme", developer_token="tok").test_connection()
+    assert all(r["status"] == "ok" for r in rows), [(r["name"], r["detail"]) for r in rows]
+    by = _by_name(rows)
+    assert {"Search: DataSets", "Cards on a Page", "Cards on a DataSet", "Beast Modes",
+            "Activity log", "DataFlow detail", "Run history"} <= set(by)
+    assert "OAuth token" not in by            # no OAuth client needed
+    assert "2 actions" in by["DataFlow detail"]["detail"]
+    assert "tok" not in str(by["DataFlow detail"])
+
+
+def test_connection_oauth_only_all_green(monkeypatch):
+    """Legacy path: OAuth client, no instance token."""
     import urllib.request
     from pseudo_domo_mcp.providers.live_provider import LiveProvider
     monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen({
         "/oauth/token": {"access_token": "t", "expires_in": 3600},
         "/v1/datasets": [{"id": "d1"}], "/v1/streams": [], "/v1/pages": [{"id": "p"}],
-        "/v1/cards": [{"id": "c"}], "/v1/audit": [{"objectId": "d1"}],
-        "/dataflows/f1/executions": [{"state": "SUCCESS"}],
-        "/dataflows/f1": {"id": "f1", "name": "Flow", "actions": [{}, {}],
-                          "outputs": [{"dataSourceId": "d1"}]},
-        "/api/dataprocessing/v1/dataflows": [{"id": "f1"}],
-        "/api/content/v1/cards": [{"id": "c"}],
-    }))
-    rows = LiveProvider("id", "secret", instance="acme", developer_token="tok").test_connection()
-    assert all(r["status"] == "ok" for r in rows), [(r["name"], r["detail"]) for r in rows]
-    by = _by_name(rows)
-    assert {"OAuth token", "Audit log", "DataFlow detail", "Run history", "Card export"} <= set(by)
-    assert "2 actions" in by["DataFlow detail"]["detail"]
-    assert "secret" not in str(rows) and "tok" not in str(by["DataFlow detail"])
+        "/v1/cards": [{"id": "c"}], "/v1/audit": [{"objectId": "d1"}]}))
+    by = _by_name(LiveProvider("id", "secret").test_connection())
+    assert all(by[n]["status"] == "ok" for n in ("OAuth token", "DataSets", "Pages", "Audit log"))
+    assert by["DataFlow detail"]["status"] == "skipped"
+    assert "secret" not in str(by)
+
+
+def test_token_mode_census_and_triplet(monkeypatch):
+    import urllib.request
+    from pseudo_domo_mcp.providers.live_provider import LiveProvider
+    routes = dict(_TOKEN_ROUTES)
+    routes["/api/query/v1/functions/search"] = {"hasMore": False, "results": [
+        {"id": 9, "name": "Total", "links": [{"resource": {"type": "CARD", "id": "c"}},
+                                             {"resource": {"type": "DATA_SOURCE", "id": "d1"}}]}]}
+    routes["/api/query/v1/functions/template/9"] = {"expression": "SUM(`a`)"}
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen(routes))
+    lp = LiveProvider("", "", instance="acme", developer_token="tok")
+    assert lp.list_datasets()[0]["_source_system"] == "Salesforce"
+    assert lp.list_pages()[0]["cardIds"] == ["c"]
+    card = next(c for c in lp.list_cards() if c["id"] == "c")
+    assert card["boundDatasetIds"] == ["d1"] and card["beastModeCount"] == 1
+    trip = lp.get_lineage_triplet("f1")
+    assert trip["schema"]["schema"]["columns"][0]["name"] == "a"
+    assert trip["card"]["beastModes"] == [{"name": "Total", "expression": "SUM(`a`)"}]
 
 
 def test_connection_bad_secret_and_no_instance(monkeypatch):
@@ -398,13 +440,12 @@ def test_connection_bad_secret_and_no_instance(monkeypatch):
 def test_connection_instance_404_is_reported(monkeypatch):
     import urllib.request
     from pseudo_domo_mcp.providers.live_provider import LiveProvider
-    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen({
-        "/oauth/token": {"access_token": "t"},
-        "/api/dataprocessing/v1/dataflows": 403,   # before the catch-all below
-        "api.domo.com/v1/": [],
-    }))
-    by = _by_name(LiveProvider("id", "s", instance="acme", developer_token="t").test_connection())
-    assert by["DataSets"]["status"] == "ok"
+    routes = {"/api/dataprocessing/v1/dataflows": 403}   # before the catch-alls
+    routes.update(_TOKEN_ROUTES)
+    routes["/api/dataprocessing/v1/dataflows"] = 403
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen(routes))
+    by = _by_name(LiveProvider("", "", instance="acme", developer_token="t").test_connection())
+    assert by["Search: DataSets"]["status"] == "ok"
     assert by["DataFlows (list)"]["status"] == "fail" and "403" in by["DataFlows (list)"]["detail"]
     assert by["Run history"]["status"] == "skipped"
 

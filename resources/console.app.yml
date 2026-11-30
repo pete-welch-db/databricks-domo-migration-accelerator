@@ -21,6 +21,8 @@ resources:
             value_from: llm-endpoint
           - name: DOMO_INSTANCE
             value: ${var.domo_instance}
+          - name: PSEUDO_DOMO_SECRET_SCOPE
+            value: ${var.secret_scope}
           - name: DOMO_CLIENT_ID
             value_from: domo-client-id
           - name: DOMO_CLIENT_SECRET

@@ -175,7 +175,7 @@ body {
 .modal-body label {
   display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); font-weight: 600;
 }
-input[type=text], select {
+input[type=text], input[type=password], .pj-plan input, select {
   background: var(--c-0b0f14); border: 1px solid var(--border); color: var(--text);
   padding: 8px 10px; border-radius: 8px; font-size: 13px; width: 100%;
 }
@@ -544,3 +544,32 @@ th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: upp
 .ct-fail .ct-icon { color: var(--red); }
 .ct-skipped .ct-icon { color: var(--muted); }
 .ct-ms { white-space: nowrap; text-align: right; }
+
+/* ---- connect: source chooser ---- */
+.source-grid { display: grid; grid-template-columns: 1fr 1.4fr; gap: 14px; margin: 14px 0 10px; }
+.source-card { border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; background: var(--panel-2); }
+.source-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.source-card h4 { margin: 0 0 6px; }
+.source-card .btn { margin-top: 8px; }
+.warn { color: #ffab00; }
+
+/* ---- projects ---- */
+.projects { display: grid; gap: 14px; margin-top: 12px; }
+.project { border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; background: var(--panel-2); }
+.pj-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.pj-title { font-weight: 650; font-size: 16px; margin-bottom: 2px; }
+.pj-plan { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0 8px; }
+.pj-plan label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); gap: 4px; }
+.pj-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 6px 0 10px; }
+.pj-mode { display: grid; grid-template-columns: 18px 1fr; column-gap: 8px; border: 1px solid var(--border);
+  border-radius: 8px; padding: 8px 10px; cursor: pointer; }
+.pj-mode input { grid-row: span 2; margin-top: 3px; }
+.pj-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.pj-banner { padding: 8px 10px; border: 1px dashed var(--accent); border-radius: 8px; margin-bottom: 8px; font-size: 13px; }
+.chip.warn { color: #ffab00; border-color: #6b5200; }
+.chip.bad { color: #ff7a68; border-color: #6b2a20; }
+.modal-card.wide { width: min(1100px, 94vw); }
+#intake-preview .modal-body { display: block; }
+#intake-preview .tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+#intake-preview .tab { flex: 0 0 auto; height: auto; padding: 6px 12px; }
+#intake-preview pre { white-space: pre-wrap; }

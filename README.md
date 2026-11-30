@@ -109,6 +109,59 @@ Config is reachable anytime via **⚙ Config**.
 | `snapshot_refresh` | Capture a fresh snapshot (only when the server reads Domo directly; in snapshot mode, re-scan from the console). |
 | `migration_record` | Decisions and progress recorded against the estate: disposition, wave, mapping, build/deploy status, bundles — per asset or rolled up. |
 
+### Projects: migrate a dashboard with all of its dependencies
+
+The **Projects** step (and the `list_projects` / `get_project` MCP tools) turn
+the estate into one project per Domo page by walking the lineage the APIs
+expose:
+
+```
+page → cards → bound DataSets → producing DataFlow (Magic ETL / SQL)
+     → its input DataSets → … → source DataSets → connectors
+```
+
+Each project lists its cards and Beast Modes, every DataSet (role: card /
+intermediate / source), the flows in **build order** (upstream first), the
+connectors, lineage edges, **shared** assets (used by other projects, so they
+migrate once), and **gaps** (e.g. a Domo-derived DataSet with no producing
+flow, usually a DataSet View or DataFusion). Flows and cards no page reaches
+are listed as unassigned.
+
+Each project carries its own plan: **target catalog + schema** (there is no
+global default), language, wave, status, and a **build mode**:
+
+* **Hand off to Genie Code** — publish an intake package to the workspace
+  (default `/Workspace/Shared/domo-migration/projects/<project>/`):
+  `REQUIREMENTS.md` (scope, usage, cards and metric definitions, data
+  contracts, sources, schedule, acceptance criteria), `DESIGN.md` (target,
+  ingestion per source, build order, a Mermaid lineage diagram, the
+  transpiler's draft bronze/silver/gold code per flow, metric views,
+  Workflow, AI/BI + Genie, open items), `project.json`, and
+  `GENIE_CODE_PROMPT.md`. Open Genie Code in that folder and paste the prompt.
+* **Build here** — transpile each of the project's flows in the console
+  (deterministic, optionally LLM-enhanced) into a bundle targeting the
+  project's catalog/schema.
+
+### Connecting to Domo: one access token
+
+On the **Connect** step, enter the instance name (`acme` for acme.domo.com)
+and **one Domo access token** (Admin → Authentication → Access Tokens), then
+**Save & test**. Every family is read from Domo's documented Product APIs on
+the instance (search, DataSet detail + schema, cards on a page / on a
+DataSet, Beast Mode search + templates, activity log, DataFlows). In an App
+the token is saved to the App's secret scope (`deploy.sh` grants the App's
+service principal WRITE on it); locally it stays in the process environment.
+An OAuth client ID/secret is optional (`deploy.sh --oauth`).
+
+### Demo tenant
+
+`PSEUDO_DOMO_PROVIDER=demo` (the default) serves a seeded, realistic
+fictional manufacturer: ~40 pages, ~150 cards, ~80 Magic ETL and SQL
+DataFlows, ~200 DataSets, ~25 source systems, shared datasets, copies of
+copies, dormant content, ~470 Beast Modes and 90 days of usage and run
+history. Every flow converts (Magic ETL gates PASS, SQL routes to review).
+`python -m pseudo_domo_mcp.demo.seed` stores it as the Lakebase snapshot.
+
 ### The stored migration record (Lakebase)
 
 Every full scan in the console (Connect & Scan / Re-scan) saves the **raw Domo
@@ -123,7 +176,7 @@ The MCP server runs with `PSEUDO_DOMO_PROVIDER=snapshot`: it replays the latest
 snapshot from the same Lakebase instance and reads the same decisions, so a
 Genie Code session starts from the real assessment, with no Domo credentials
 in the MCP app. Set `PSEUDO_DOMO_SNAPSHOT_TRIPLETS=0` to skip triplet capture on
-very large tenants. Design detail: [docs/DESIGN.md](docs/DESIGN.md).
+very large tenants. Design detail: [docs/TOOL_DESIGN.md](docs/TOOL_DESIGN.md).
 
 ## Requirements
 
@@ -393,8 +446,8 @@ tests/                 end-to-end pytest
 
 - **[docs/GUIDE.md](docs/GUIDE.md)** — install, the full Assess → Rationalize →
   Convert → Reconcile workflow, the MCP tool + REST reference, and going live.
-- **[docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)** — what it must do, with IDs, status and acceptance criteria.
-- **[docs/DESIGN.md](docs/DESIGN.md)** — architecture, store and snapshot design, MCP wiring, deployment, open questions.
+- **[docs/TOOL_REQUIREMENTS.md](docs/TOOL_REQUIREMENTS.md)** — what it must do, with IDs, status and acceptance criteria.
+- **[docs/TOOL_DESIGN.md](docs/TOOL_DESIGN.md)** — architecture, store and snapshot design, MCP wiring, deployment, open questions.
 - **[docs/FAQ.md](docs/FAQ.md)** — what it is, how it relates to Lakebridge,
   scoring/usage, dispositions & surfaces, orchestration, estimation, and more.
 

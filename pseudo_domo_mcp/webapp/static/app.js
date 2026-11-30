@@ -3,9 +3,9 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const api = async (path, opts) => (await fetch(path, opts)).json();
 
-const PHASES = ["configure", "connect", "discover", "rationalize", "model", "plan", "build"];
+const PHASES = ["configure", "connect", "discover", "rationalize", "model", "plan", "projects", "build"];
 const PHASE_LABEL = { configure: "Configure", connect: "Connect", discover: "Discover",
-  rationalize: "Rationalize", model: "Model", plan: "Plan", build: "Build & Deploy" };
+  rationalize: "Rationalize", model: "Model", plan: "Plan", projects: "Projects", build: "Build & Deploy" };
 
 // Plain-language glossary — surfaced as hover tooltips throughout the UI.
 const TIP = {
@@ -58,6 +58,7 @@ function goPhase(p) {
   if (p === "rationalize") loadRationalize();
   if (p === "model") loadModel();
   if (p === "plan") loadPlan();
+  if (p === "projects") loadProjects();
   if (p === "build") loadBuild();
 }
 function nextPhase() { const i = PHASES.indexOf(state.phase); if (i < PHASES.length - 1) advance(PHASES[i + 1]); }
@@ -72,27 +73,52 @@ async function advance(target) {
 // ------------------------------------------------------------ configure ----
 function fillConfigureForm() {
   const c = state.config || {};
-  $("#w-catalog").value = c.catalog || "";
-  $("#w-schema").value = c.schema || "";
   $("#w-profile").value = c.databricks_profile || "";
   $("#w-host").value = c.databricks_host || "";
-  $("#w-provider").value = c.domo_provider || "fixture";
-  $("#w-domo-id").value = c.domo_client_id || "";
-  $("#w-secret-note").textContent = c.domo_secret_present
-    ? "DOMO_CLIENT_SECRET detected in environment ✓"
-    : "Live mode reads DOMO_CLIENT_SECRET from the environment (not stored here).";
 }
 async function saveWizardConfig() {
-  const updates = {
-    catalog: $("#w-catalog").value, schema: $("#w-schema").value,
-    databricks_profile: $("#w-profile").value, databricks_host: $("#w-host").value,
-    domo_provider: $("#w-provider").value, domo_client_id: $("#w-domo-id").value };
+  const updates = { databricks_profile: $("#w-profile").value, databricks_host: $("#w-host").value };
   state.config = await api("/api/config",
     { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(updates) });
   refreshPills();
 }
 
 // ------------------------------------------------------------ connect ------
+const SOURCE_LABEL = { demo: "demo tenant", fixture: "small test tenant", live: "your Domo",
+  snapshot: "stored snapshot" };
+async function refreshSource() {
+  const st = await api("/api/domo/status");
+  state.domo = st;
+  if (st.instance) $("#d-instance").value = st.instance;
+  $("#src-demo").classList.toggle("selected", st.provider === "demo" || st.provider === "fixture");
+  $("#src-live").classList.toggle("selected", st.provider === "live");
+  $("#source-status").innerHTML = `Source: <b>${esc(SOURCE_LABEL[st.provider] || st.provider)}</b>` +
+    (st.provider === "live" ? ` · ${esc(st.instance)}.domo.com · token ${st.token_present ? "saved ✓" : "missing"}` : "");
+  if (state.config) { state.config.domo_provider = st.provider; refreshPills(); }
+}
+async function useDemo() {
+  await api("/api/domo/source", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "demo" }) });
+  state.inventory = null; await refreshSource();
+}
+async function doDomoConnect() {
+  const btn = $("#btn-domo-connect"); btn.disabled = true; btn.textContent = "Testing…";
+  const box = $("#conn-test");
+  try {
+    const r = await api("/api/domo/connect", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ instance: $("#d-instance").value, token: $("#d-token").value }) });
+    if (r.error) { $("#source-status").innerHTML = `<b>${esc(r.error)}</b>`; return; }
+    $("#d-token").value = "";
+    state.inventory = null;
+    if (r.tests) renderConnTest(r.tests);
+    const sec = r.secret || {};
+    $("#source-status").innerHTML = `Connected to <b>${esc(r.instance)}.domo.com</b> — ` +
+      (r.ok ? "every API check passed." : "some checks failed (see below).") +
+      (sec.stored === false && sec.error ? ` <span class="warn">Token not saved to the secret scope: ${esc(sec.hint || sec.error)}</span>` : "");
+    await refreshSource();
+  } finally { btn.disabled = false; btn.textContent = "Save & test"; }
+}
+
 async function doConnect() {
   const s = $("#connect-status");
   s.className = "connect-status working";
@@ -122,16 +148,16 @@ async function doConnect() {
 
 // Test connection — probe each Domo API once (no scan) and show a per-endpoint
 // pass / fail / skipped table with what each endpoint unlocks.
-async function doTestConnection() {
-  const box = $("#conn-test"), btn = $("#btn-conn-test");
-  box.classList.remove("hidden");
-  box.innerHTML = `<div class="loading">Testing each Domo API…</div>`;
-  btn.disabled = true; btn.textContent = "Testing…";
-  try {
-    const r = await api("/api/connect/test", { method: "POST" });
+function renderConnTest(probes, r) {
+  const box = $("#conn-test"); box.classList.remove("hidden");
+  r = r || { provider: "live", passed: probes.filter(p => p.status === "ok").length,
+             failed: probes.filter(p => p.status === "fail").length,
+             skipped: probes.filter(p => p.status === "skipped").length };
+  r.ok = r.ok !== undefined ? r.ok : !r.failed;
+  r.probes = probes;
     const icon = { ok: "✓", fail: "✗", skipped: "–" };
-    const planeLabel = { public: "Public API (client ID + secret)",
-      instance: "Instance API (developer token + instance)", fixture: "Fixture", config: "Config" };
+    const planeLabel = { public: "Public API (OAuth client, optional)",
+      instance: "Domo instance (access token)", fixture: "Fixture", snapshot: "Stored snapshot", config: "Config" };
     let lastPlane = null;
     const rows = (r.probes || []).map(p => {
       const head = p.plane !== lastPlane
@@ -143,13 +169,22 @@ async function doTestConnection() {
         <td class="small">${esc(p.detail || "")}</td>
         <td class="muted small ct-ms">${p.ms ? p.ms + " ms" : ""}</td></tr>`;
     }).join("");
-    const summary = r.provider === "fixture"
-      ? "Fixture mode — no Domo calls are made. Switch the provider to <b>live</b> to test a real tenant."
+    const summary = (r.provider === "fixture" || r.provider === "demo")
+      ? "Demo source — no Domo calls are made. Connect <b>your Domo</b> above to test a real tenant."
       : `<b>${r.passed}</b> passed · <b>${r.failed}</b> failed · <b>${r.skipped}</b> skipped` +
         (r.failed || r.skipped ? " — anything not green won't come through in the scan. " +
           "If the Instance API isn't available, use <b>⬆ Upload JSON</b> to add a Magic ETL export by hand." : " — ready to scan.");
     box.innerHTML = `<div class="ct-summary ${r.ok ? "ok" : "warn"}">${summary}</div>
       <table class="ct-table"><tbody>${rows}</tbody></table>`;
+}
+async function doTestConnection() {
+  const box = $("#conn-test"), btn = $("#btn-conn-test");
+  box.classList.remove("hidden");
+  box.innerHTML = `<div class="loading">Testing each Domo API…</div>`;
+  btn.disabled = true; btn.textContent = "Testing…";
+  try {
+    const r = await api("/api/connect/test", { method: "POST" });
+    renderConnTest(r.probes || [], r);
   } catch (e) {
     box.innerHTML = `<div class="ct-summary warn">Test failed: ${esc(String(e))}</div>`;
   } finally {
@@ -495,6 +530,11 @@ function renderBuildList() {
   const f = state.buildFilters || (state.buildFilters = { search: "", type: "", triplet: "" });
   const s = f.search.toLowerCase();
   let items = all;
+  const cp = state.currentProject;
+  if (cp) {
+    const ids = new Set(cp.flows.map(x => x.lineage_id).filter(Boolean));
+    items = items.filter(a => ids.has(a.triplet_lineage_id));
+  }
   if (f.type) items = items.filter(a => a.asset_type === f.type);
   if (f.triplet === "yes") items = items.filter(a => a.has_triplet);
   if (f.triplet === "no") items = items.filter(a => !a.has_triplet);
@@ -513,7 +553,8 @@ function renderBuildList() {
       <div class="muted small">${sub}</div>
     </div>`; }).join("") || `<div class="loading">No assets match.</div>`;
 
-  list.innerHTML = `
+  list.innerHTML = (cp ? `<div class="pj-banner">Project: <b>${esc(cp.name)}</b> → <code>${esc(cp.plan.catalog)}.${esc(cp.plan.schema)}</code>
+      <button class="btn ghost tiny" id="btn-clear-project">show all</button></div>` : "") + `
     <div class="build-toolbar">
       <input id="build-search" type="text" class="search" placeholder="Search ${all.length} assets…" value="${esc(f.search)}" />
       <div class="build-filters">
@@ -527,6 +568,7 @@ function renderBuildList() {
     <div id="build-items" class="asset-list compact">${cards}</div>`;
 
   $("#build-search").oninput = e => { state.buildFilters.search = e.target.value; renderBuildList(); };
+  const clr = $("#btn-clear-project"); if (clr) clr.onclick = () => { state.currentProject = null; renderBuildList(); };
   $$("#build-list [data-bt]").forEach(b => b.onclick = () => {
     state.buildFilters.type = b.dataset.bt; renderBuildList(); });
   const rb = $('#build-list [data-btrip]');
@@ -734,9 +776,10 @@ function showSql() {
 
 function prefillCreate() {
   const c = state.config || {};
-  $("#c-catalog").value = c.catalog || ""; $("#c-schema").value = c.schema || "";
+  const pl = (state.currentProject || {}).plan || {};
+  $("#c-catalog").value = pl.catalog || ""; $("#c-schema").value = pl.schema || "";
   $("#c-profile").value = c.databricks_profile || "";
-  $("#c-language").value = state.draftLang || c.pipeline_language || "sql";
+  $("#c-language").value = state.draftLang || pl.language || c.pipeline_language || "sql";
   // repo option only if a git provider is configured
   if (c.git_provider) {
     $("#repo-wrap").classList.remove("hidden");
@@ -761,6 +804,7 @@ async function doCreate() {
   const btn = $("#btn-create"); btn.disabled = true; btn.textContent = "Creating…";
   const body = { catalog: $("#c-catalog").value, schema: $("#c-schema").value,
     profile: $("#c-profile").value, language: $("#c-language").value,
+    project_id: state.currentProject ? state.currentProject.project_id : "",
     build_targets: state.buildTargets && state.buildTargets.length ? state.buildTargets : ["etl_pipeline"],
     repo: $("#c-repo") ? $("#c-repo").value : "" };
   const r = await api(`/api/create/${state.buildAsset.triplet_lineage_id}`,
@@ -824,6 +868,104 @@ async function submitUpload() {
   }, 700);
 }
 
+
+// ------------------------------------------------------------ projects -----
+async function loadProjects() {
+  const body = $("#projects-body");
+  body.innerHTML = `<div class="loading">Tracing lineage: pages → cards → datasets → flows → sources…</div>`;
+  const r = await api("/api/projects");
+  state.projects = r.projects || [];
+  const c = r.counts || {};
+  $("#projects-summary").innerHTML = `<b>${c.projects || 0}</b> projects (one per Domo page) · ` +
+    `<b>${c.unassigned_flows || 0}</b> flows and <b>${c.cards_without_page || 0}</b> cards no page reaches (retire candidates or standalone work).`;
+  body.innerHTML = state.projects.map(projectCard).join("") || `<div class="empty">No pages found in this source.</div>`;
+  state.projects.forEach(p => wireProject(p));
+}
+function projectCard(p) {
+  const n = p.counts, pl = p.plan, id = esc(p.project_id);
+  const shared = (p.shared_flows.length + p.shared_datasets.length);
+  return `<div class="project" id="pj-${id}">
+    <div class="pj-head">
+      <div><div class="pj-title">${esc(p.name)}</div>
+        <div class="muted small">${n.cards} cards · ${n.beast_modes} Beast Modes · ${n.flows} flows · ${n.datasets} datasets · ${p.page.views} views by ${p.page.viewers} people</div>
+        <div class="muted small">Sources: ${esc(p.connectors.join(", ") || "—")}</div></div>
+      <div class="badges">
+        <span class="chip">${esc(pl.status)}</span>
+        ${shared ? `<span class="chip warn" title="Assets other projects also use — migrate once, reuse">${shared} shared</span>` : ""}
+        ${p.gaps.length ? `<span class="chip bad" title="${esc(p.gaps.join(" · "))}">${p.gaps.length} gap${p.gaps.length > 1 ? "s" : ""}</span>` : ""}
+      </div>
+    </div>
+    <div class="pj-plan">
+      <label>Catalog <input data-k="catalog" value="${esc(pl.catalog)}" placeholder="required"></label>
+      <label>Schema <input data-k="schema" value="${esc(pl.schema)}" placeholder="required"></label>
+      <label>Wave <input data-k="wave" value="${esc(pl.wave)}" placeholder="e.g. Wave 1"></label>
+      <label>Language <select data-k="language"><option value="sql">SDP SQL</option><option value="python">SDP Python</option></select></label>
+    </div>
+    <div class="pj-modes">
+      <label class="pj-mode"><input type="radio" name="mode-${id}" value="genie_code" ${pl.build_mode !== "ui" ? "checked" : ""}>
+        <b>Hand off to Genie Code</b><span class="muted small">Publish REQUIREMENTS.md + DESIGN.md to the workspace; Genie Code builds from them.</span></label>
+      <label class="pj-mode"><input type="radio" name="mode-${id}" value="ui" ${pl.build_mode === "ui" ? "checked" : ""}>
+        <b>Build here</b><span class="muted small">Transpile each flow in the console (deterministic, optionally LLM-enhanced) and write the bundle.</span></label>
+    </div>
+    <div class="pj-actions">
+      <button class="btn ghost" data-act="save">Save</button>
+      <button class="btn ghost" data-act="preview">Preview intake docs</button>
+      <button class="btn primary" data-act="go"></button>
+      <span class="pj-result muted small">${pl.intake_path ? "Intake docs: <code>" + esc(pl.intake_path) + "</code>" : ""}</span>
+    </div>
+  </div>`;
+}
+function wireProject(p) {
+  const el = document.getElementById(`pj-${p.project_id}`);
+  if (!el) return;
+  $(`select[data-k="language"]`, el).value = p.plan.language || "sql";
+  const modeOf = () => ($(`input[name="mode-${p.project_id}"]:checked`, el) || {}).value || "genie_code";
+  const goBtn = $(`[data-act="go"]`, el);
+  const syncGo = () => { goBtn.textContent = modeOf() === "ui" ? "Build here →" : "Publish to workspace"; };
+  $$(`input[name="mode-${p.project_id}"]`, el).forEach(r => r.onchange = syncGo); syncGo();
+  const readPlan = () => {
+    const v = { build_mode: modeOf() };
+    $$("[data-k]", el).forEach(i => v[i.dataset.k] = i.value.trim());
+    return v;
+  };
+  const save = async () => {
+    const r = await api(`/api/projects/${p.project_id}/plan`, { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(readPlan()) });
+    if (!r.error) p.plan = r;
+    return r;
+  };
+  const out = $(".pj-result", el);
+  $(`[data-act="save"]`, el).onclick = async () => { const r = await save(); out.textContent = r.error || "Saved."; };
+  $(`[data-act="preview"]`, el).onclick = async () => { await save(); previewIntake(p); };
+  goBtn.onclick = async () => {
+    const v = readPlan();
+    if (!v.catalog || !v.schema) { out.innerHTML = "<b>Set the catalog and schema first.</b>"; return; }
+    await save();
+    if (modeOf() === "ui") { state.currentProject = p; goPhase("build"); return; }
+    goBtn.disabled = true; goBtn.textContent = "Publishing…";
+    const r = await api(`/api/projects/${p.project_id}/intake`, { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: "{}" });
+    goBtn.disabled = false; syncGo();
+    const ws = r.workspace || {};
+    out.innerHTML = r.error ? `<b>${esc(r.error)}</b>` : ws.published
+      ? `✅ Published to ${ws.url ? `<a href="${esc(ws.url)}" target="_blank">${esc(ws.folder)}</a>` : `<code>${esc(ws.folder)}</code>`}. ` +
+        `Open Genie Code there and paste <code>GENIE_CODE_PROMPT.md</code>.`
+      : `Written locally (${esc((r.local_paths || [])[0] || "")}); workspace publish failed: ${esc(ws.error || "no workspace credentials")}`;
+  };
+}
+async function previewIntake(p) {
+  const r = await api(`/api/projects/${p.project_id}/intake/preview`);
+  if (r.error) return;
+  const files = r.files, names = Object.keys(files);
+  $("#ip-title").textContent = `${p.name} — ${r.folder}`;
+  const show = n => { $("#ip-body").textContent = files[n];
+    $$("#ip-tabs .tab").forEach(t => t.classList.toggle("active", t.dataset.n === n)); };
+  $("#ip-tabs").innerHTML = names.map(n => `<button class="tab" data-n="${esc(n)}">${esc(n)}</button>`).join("");
+  $$("#ip-tabs .tab").forEach(t => t.onclick = () => show(t.dataset.n));
+  show(names[0]);
+  $("#intake-preview").classList.remove("hidden");
+}
+
 // ------------------------------------------------------------ config modal -
 async function refreshPills() {
   $("#provider-pill").textContent = `provider: ${state.config.domo_provider}`;
@@ -832,11 +974,10 @@ async function refreshPills() {
 }
 async function openConfig() {
   const c = state.config;
-  $("#cfg-catalog").value = c.catalog; $("#cfg-schema").value = c.schema; $("#cfg-profile").value = c.databricks_profile;
+  $("#cfg-profile").value = c.databricks_profile || "";
+  $("#cfg-intake-root").value = c.intake_workspace_root || "";
+  $("#cfg-store-note").textContent = c.store || "";
   $("#cfg-language").value = c.pipeline_language || "sql";
-  $("#cfg-provider").value = c.domo_provider; $("#cfg-domo-id").value = c.domo_client_id;
-  $("#cfg-secret").textContent = c.domo_secret_present ? "DOMO_CLIENT_SECRET present ✓" : "No DOMO_CLIENT_SECRET in env.";
-  $("#cfg-store").value = c.store_backend || "local"; $("#cfg-lakebase").value = c.lakebase_instance || "";
   $("#cfg-llm").value = c.llm_endpoint || ""; $("#cfg-host").value = c.databricks_host || "";
   $("#cfg-llm-status").textContent = c.llm_enabled
     ? "AI enhancement ON ✓" : "AI enhancement off — deterministic only.";
@@ -850,10 +991,9 @@ async function openConfig() {
   $("#config-modal").classList.remove("hidden");
 }
 async function saveConfig() {
-  const u = { catalog: $("#cfg-catalog").value, schema: $("#cfg-schema").value, databricks_profile: $("#cfg-profile").value,
+  const u = { databricks_profile: $("#cfg-profile").value,
     pipeline_language: $("#cfg-language").value,
-    domo_provider: $("#cfg-provider").value, domo_client_id: $("#cfg-domo-id").value,
-    store_backend: $("#cfg-store").value, lakebase_instance: $("#cfg-lakebase").value,
+    intake_workspace_root: $("#cfg-intake-root").value,
     llm_endpoint: $("#cfg-llm").value, databricks_host: $("#cfg-host").value,
     git_provider: $("#cfg-git-provider").value, git_repo: $("#cfg-git-repo").value };
   state.config = await api("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(u) });
@@ -884,6 +1024,9 @@ $("#btn-config").onclick = openConfig;
 $("#btn-upload").onclick = openUpload;
 $("#btn-upload-connect").onclick = openUpload;
 $("#btn-conn-test").onclick = doTestConnection;
+$("#btn-use-demo").onclick = useDemo;
+$("#btn-domo-connect").onclick = doDomoConnect;
+$("#ip-close").onclick = () => $("#intake-preview").classList.add("hidden");
 $("#up-close").onclick = () => $("#upload-modal").classList.add("hidden");
 $("#up-submit").onclick = submitUpload;
 $("#cfg-close").onclick = () => $("#config-modal").classList.add("hidden");
@@ -900,6 +1043,7 @@ $("#map-table").onchange = e => { state.mapTable = e.target.value; state.mapOver
   refreshPills();
   fillConfigureForm();
   renderRail();
+  refreshSource();
 })();
 
 

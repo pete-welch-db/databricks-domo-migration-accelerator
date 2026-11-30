@@ -155,6 +155,9 @@ def capture_in_background(provider, source: str, instance: str = "") -> bool:
             with _lock:
                 _running.clear()
 
+    if os.environ.get("PSEUDO_DOMO_SNAPSHOT_ASYNC", "1").strip().lower() in ("0", "false", "no"):
+        _run()          # synchronous (tests; one-shot scripts)
+        return True
     threading.Thread(target=_run, name="domo-snapshot", daemon=True).start()
     return True
 

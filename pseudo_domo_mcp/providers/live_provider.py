@@ -27,6 +27,20 @@ migration inventory needs both:
        card export    -> GET /api/content/v1/cards?urns=...&parts=...  (Beast
                          Mode expressions live here, not in public /v1/cards)
 
+  C) TOKEN-ONLY MODE (preferred, simplest) — just the instance + ONE Domo
+     access token (Admin > Authentication > Access Tokens), no OAuth client.
+     Every family comes from documented Product APIs on the instance host:
+       census         -> POST /api/search/v1/query  (entityList dataset|page|card)
+       dataset detail -> GET  /api/data/v3/datasources/{id}
+       dataset schema -> GET  /api/query/v1/datasources/{id}/schema/indexed
+       cards on page  -> GET  /api/content/v1/pages/{id}/cards
+       dataset->cards -> GET  /api/content/v1/datasources/{id}/cards
+       Beast Modes    -> POST /api/query/v1/functions/search (links to cards +
+                         datasets) + GET /api/query/v1/functions/template/{id}
+       activity log   -> GET  /api/audit/v1/user-audits
+     Token mode is used whenever instance + token are set; the OAuth client is
+     only needed on tenants where the access token can't be issued.
+
 Each read is NORMALIZED to the same internal shape the FixtureProvider returns,
 so the tools/UI never branch on provider. The instance plane is optional: the
 census + schemas come from the public plane; only the transform TRIPLET
@@ -100,6 +114,63 @@ class LiveProvider(DomoProvider):
                      "Accept": "application/json"})
         return self._json(req)
 
+    @property
+    def token_mode(self) -> bool:
+        """Instance + access token present: read everything from the instance
+        Product APIs (one credential). OAuth client creds become optional."""
+        return bool(self.instance and self.developer_token)
+
+    def _instance_post(self, path: str, body: Dict[str, Any]) -> Any:
+        req = urllib.request.Request(
+            f"https://{self.instance}.domo.com{path}", method="POST",
+            data=json.dumps(body).encode(),
+            headers={"X-DOMO-Developer-Token": self.developer_token,
+                     "Content-Type": "application/json",
+                     "Accept": "application/json"})
+        return self._json(req)
+
+    @staticmethod
+    def _sid(obj: Dict[str, Any]) -> Optional[str]:
+        """Search objects aren't documented field-by-field; take the id from
+        the keys Domo uses across entity types."""
+        for k in ("databaseId", "id", "entityId", "uuid"):
+            v = obj.get(k)
+            if v not in (None, ""):
+                return str(v)
+        return None
+
+    def _search(self, entity: str, cap: int = 10000) -> List[Dict[str, Any]]:
+        """Documented Search API; 10,000-record ceiling per entity."""
+        out: List[Dict[str, Any]] = []
+        offset, count = 0, 500
+        while offset < cap:
+            res = self._instance_post("/api/search/v1/query", {
+                "count": count, "offset": offset, "query": "*", "filters": [],
+                "entityList": [[entity]], "facetValuesToInclude": []}) or {}
+            objs = res.get("searchObjects") or \
+                (res.get("searchResultsMap") or {}).get(entity) or []
+            out.extend(objs)
+            total = res.get("totalResultCount") or 0
+            offset += count
+            if not objs or offset >= total:
+                break
+        return out
+
+    _SOURCE_LABELS = {"webform": "Domo App/Form (writeback)",
+                      "dataflow": "Domo (derived)", "magic": "Domo (derived)",
+                      "dataset-view": "Domo (derived)", "datafusion": "Domo (derived)",
+                      "workbench": "Excel/Workbench", "file-upload": "Excel/Workbench",
+                      "google-sheets": "Google Sheets"}
+
+    def _source_label(self, meta: Dict[str, Any]) -> str:
+        raw = str(meta.get("displayType") or meta.get("dataProviderType")
+                  or meta.get("type") or "").strip()
+        key = raw.lower().replace(" ", "-")
+        for k, v in self._SOURCE_LABELS.items():
+            if k in key:
+                return v
+        return raw or "Domo (derived)"
+
     @staticmethod
     def _json(req) -> Any:
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -143,6 +214,8 @@ class LiveProvider(DomoProvider):
 
     # -- census reads (normalized to the fixture shape) -------------------- #
     def list_datasets(self) -> List[Dict[str, Any]]:
+        if self.token_mode:
+            return self._token_datasets()
         raw = self._paginate("/v1/datasets")
         src = self._source_by_dataset()
         out = []
@@ -191,6 +264,8 @@ class LiveProvider(DomoProvider):
         return out
 
     def list_cards(self) -> List[Dict[str, Any]]:
+        if self.token_mode:
+            return self._token_cards()
         raw = self._paginate("/v1/cards")
         out = []
         for c in raw:
@@ -206,14 +281,144 @@ class LiveProvider(DomoProvider):
         return out
 
     def list_pages(self) -> List[Dict[str, Any]]:
+        if self.token_mode:
+            return self._token_pages()
         raw = self._paginate("/v1/pages")
         out = []
         for pg in raw:
+            card_ids = pg.get("cardIds") or []
+            if not card_ids and pg.get("id") is not None:
+                # The list response omits cardIds; the page detail carries them.
+                try:
+                    card_ids = (self._public_get(f"/v1/pages/{pg['id']}") or {}).get("cardIds", [])
+                except Exception:
+                    card_ids = []
             out.append({
                 "id": pg.get("id"), "name": pg.get("name"),
                 "owner": {"name": (pg.get("owner") or {}).get("name", "")},
-                "cardIds": pg.get("cardIds", []),
+                "cardIds": card_ids,
             })
+        return out
+
+    # -- token-mode census (instance Product APIs, one credential) --------- #
+    def _token_datasets(self) -> List[Dict[str, Any]]:
+        if getattr(self, "_ds_cache", None) is not None:
+            return self._ds_cache
+        out = []
+        for obj in self._search("dataset"):
+            ds_id = self._sid(obj)
+            if not ds_id:
+                continue
+            try:
+                meta = self._instance_get(f"/api/data/v3/datasources/{ds_id}?part=core") or {}
+            except Exception:
+                meta = {}
+            out.append({
+                "id": ds_id, "name": meta.get("name") or obj.get("name") or obj.get("title"),
+                "description": meta.get("description", ""),
+                "rows": meta.get("rowCount"), "columns": meta.get("columnCount"),
+                "owner": meta.get("owner") or {},
+                "dataCurrentAt": meta.get("lastUpdated"),
+                "createdAt": meta.get("created"), "updatedAt": meta.get("lastUpdated"),
+                "pdpEnabled": bool(meta.get("pdpEnabled", False)),
+                "_source_system": self._source_label(meta),
+                "_transport": (meta.get("transportType") or ""),
+            })
+        self._ds_cache = out
+        return out
+
+    def _token_pages(self) -> List[Dict[str, Any]]:
+        if getattr(self, "_pg_cache", None) is not None:
+            return self._pg_cache
+        self._card_seen: Dict[str, Dict[str, Any]] = getattr(self, "_card_seen", {})
+        out = []
+        for obj in self._search("page"):
+            pid = self._sid(obj)
+            if not pid:
+                continue
+            try:
+                cards = self._instance_get(f"/api/content/v1/pages/{pid}/cards") or []
+            except Exception:
+                cards = []
+            if isinstance(cards, dict):
+                cards = cards.get("cards") or []
+            ids = []
+            for c in cards:
+                cid = str(c.get("id"))
+                ids.append(cid)
+                self._card_seen.setdefault(cid, {"card": c, "pageId": pid})
+            out.append({"id": pid, "name": obj.get("name") or obj.get("title"),
+                        "owner": {"name": obj.get("ownedByName") or obj.get("ownerName") or ""},
+                        "cardIds": ids})
+        self._pg_cache = out
+        return out
+
+    def _beast_modes(self) -> List[Dict[str, Any]]:
+        """All Beast Modes with their card/dataset links (documented search)."""
+        if getattr(self, "_bm_cache", None) is not None:
+            return self._bm_cache
+        out: List[Dict[str, Any]] = []
+        offset = 0
+        try:
+            while True:
+                res = self._instance_post("/api/query/v1/functions/search", {
+                    "name": "", "filters": [{"field": "notvariable"}],
+                    "sort": {"field": "name", "ascending": True},
+                    "limit": 5000, "offset": offset}) or {}
+                out.extend(res.get("results") or [])
+                if not res.get("hasMore"):
+                    break
+                offset += 5000
+        except Exception:
+            pass
+        self._bm_cache = out
+        return out
+
+    @staticmethod
+    def _link_card_id(resource_id: str) -> str:
+        # Card links look like "<cardId>" or drill paths "dr:<cardId>:<drillId>".
+        rid = str(resource_id)
+        return rid.split(":")[1] if rid.startswith("dr:") and rid.count(":") >= 2 else rid
+
+    def _token_cards(self) -> List[Dict[str, Any]]:
+        if getattr(self, "_cards_cache", None) is not None:
+            return self._cards_cache
+        self._token_pages()                     # fills _card_seen + pageIds
+        seen = self._card_seen
+        for obj in self._search("card"):
+            cid = self._sid(obj)
+            if cid:
+                seen.setdefault(cid, {"card": obj, "pageId": ""})
+        # card -> datasets: documented reverse lookup per dataset
+        bound: Dict[str, List[str]] = {}
+        for ds in self._token_datasets():
+            try:
+                cards = self._instance_get(
+                    f"/api/content/v1/datasources/{ds['id']}/cards?drill=false") or []
+            except Exception:
+                cards = []
+            for c in cards:
+                cid = str(c.get("id"))
+                bound.setdefault(cid, []).append(ds["id"])
+                seen.setdefault(cid, {"card": c, "pageId": ""})
+        bm_count: Dict[str, int] = {}
+        for bm in self._beast_modes():
+            for ln in bm.get("links") or []:
+                res = ln.get("resource") or {}
+                if res.get("type") == "CARD":
+                    cid = self._link_card_id(res.get("id", ""))
+                    bm_count[cid] = bm_count.get(cid, 0) + 1
+        out = []
+        for cid, rec in seen.items():
+            c = rec["card"]
+            out.append({
+                "id": cid, "title": c.get("title") or c.get("name"),
+                "type": c.get("type") or c.get("chartType") or "unknown",
+                "pageId": rec.get("pageId", ""),
+                "boundDatasetIds": bound.get(cid, []),
+                "beastModeCount": bm_count.get(cid, 0),
+            })
+        self._cards_cache = out
         return out
 
     # -- usage / activity -------------------------------------------------- #
@@ -228,7 +433,18 @@ class LiveProvider(DomoProvider):
             import time
             end = int(time.time() * 1000)
             start = end - int(hours * 3600 * 1000)
-            raw = self._paginate(f"/v1/audit?start={start}&end={end}") or []
+            if self.token_mode:
+                raw, off = [], 0
+                while True:
+                    pg = self._instance_get(
+                        f"/api/audit/v1/user-audits?start={start}&end={end}"
+                        f"&offset={off}&limit=1000") or []
+                    raw.extend(pg)
+                    if len(pg) < 1000:
+                        break
+                    off += 1000
+            else:
+                raw = self._paginate(f"/v1/audit?start={start}&end={end}") or []
         except Exception:
             self._activity_cache = []
             return []
@@ -276,13 +492,52 @@ class LiveProvider(DomoProvider):
         out_ids = [o.get("dataSourceId") or o.get("id")
                    for o in (df.get("outputs") or [])]
         out_id = next((o for o in out_ids if o), None)
-        schema_doc = self._public_get(f"/v1/datasets/{out_id}") if out_id else None
-        # Beast Modes via the instance content export for cards bound to output.
-        card_doc = self._card_export(out_id) if out_id else None
+        if self.token_mode or not (self.client_id and self.client_secret):
+            schema_doc = self._instance_schema(out_id) if out_id else None
+            card_doc = self._beast_mode_card(out_id) if out_id else None
+        else:
+            schema_doc = self._public_get(f"/v1/datasets/{out_id}") if out_id else None
+            # Beast Modes via the instance content export for cards bound to output.
+            card_doc = self._card_export(out_id) if out_id else None
         if df is None or schema_doc is None:
             return None
         return {"dataflow": df, "schema": schema_doc,
                 "card": card_doc or {"id": "", "beastModes": []}}
+
+    def _instance_schema(self, dataset_id: str) -> Optional[Dict[str, Any]]:
+        """Output DataSet schema in the public-API shape the transpiler reads."""
+        try:
+            doc = self._instance_get(
+                f"/api/query/v1/datasources/{dataset_id}/schema/indexed") or {}
+            meta = self._instance_get(f"/api/data/v3/datasources/{dataset_id}?part=core") or {}
+        except Exception:
+            return None
+        tables = doc.get("tables") or []
+        cols = (tables[0].get("columns") if tables else doc.get("columns")) or []
+        return {"id": dataset_id, "name": meta.get("name", dataset_id),
+                "rows": meta.get("rowCount"), "columns": len(cols),
+                "schema": {"columns": [{"name": c.get("name"), "type": c.get("type", "STRING"),
+                                        "visible": c.get("visible", True)} for c in cols]}}
+
+    def _beast_mode_card(self, dataset_id: str) -> Optional[Dict[str, Any]]:
+        """A synthetic card doc carrying every Beast Mode linked to the output
+        DataSet (or to a card on it), with expressions from the template API."""
+        bms = []
+        for bm in self._beast_modes():
+            links = bm.get("links") or []
+            if not any((ln.get("resource") or {}).get("id") == dataset_id for ln in links):
+                continue
+            try:
+                tpl = self._instance_get(f"/api/query/v1/functions/template/{bm['id']}") or {}
+            except Exception:
+                tpl = {}
+            expr = tpl.get("expression") or tpl.get("formula")
+            if expr:
+                bms.append({"name": bm.get("name"), "expression": expr})
+        return {"id": f"{dataset_id}-beastmodes", "title": "Beast Modes",
+                "type": "synthetic", "pageId": "",
+                "datasources": [{"dataSourceId": dataset_id}],
+                "beastModes": bms, "filters": [], "series": []}
 
     def _card_export(self, dataset_id: str) -> Optional[Dict[str, Any]]:
         try:
@@ -332,6 +587,10 @@ class LiveProvider(DomoProvider):
 
         def n(res):
             return f"OK — {len(res)} returned" if isinstance(res, list) else "OK"
+
+        if self.token_mode:
+            self._test_token_mode(probe, skip, n)
+            return rows
 
         # A) public plane --------------------------------------------------
         pub = [
@@ -402,4 +661,67 @@ class LiveProvider(DomoProvider):
         else:
             skip("instance", inst[3][0], inst[3][1], "no output DataSet on the sampled DataFlow")
         return rows
+
+    def _test_token_mode(self, probe, skip, n) -> None:
+        """Token mode: one credential, every family on the instance host.
+        Appends rows through the caller's probe/skip closures."""
+
+        def first_id(res):
+            objs = (res or {}).get("searchObjects") or []
+            return self._sid(objs[0]) if objs else None
+
+        def search(entity):
+            return self._instance_post("/api/search/v1/query", {
+                "count": 1, "offset": 0, "query": "*", "filters": [],
+                "entityList": [[entity]], "facetValuesToInclude": []})
+
+        def total(res):
+            return f"OK — {(res or {}).get('totalResultCount', 0)} found"
+
+        ok_ds, ds_res = probe("instance", "Search: DataSets", "Inventory: every dataset",
+                              lambda: search("dataset"), total)
+        ok_pg, pg_res = probe("instance", "Search: Pages", "Dashboards (projects start here)",
+                              lambda: search("page"), total)
+        probe("instance", "Search: Cards", "Cards", lambda: search("card"), total)
+        ds_id = first_id(ds_res) if ok_ds else None
+        if ds_id:
+            probe("instance", "DataSet detail", "Rows, owner, source system",
+                  lambda: self._instance_get(f"/api/data/v3/datasources/{ds_id}?part=core"))
+            probe("instance", "DataSet schema", "Column contract for the gold table",
+                  lambda: self._instance_get(f"/api/query/v1/datasources/{ds_id}/schema/indexed"))
+            probe("instance", "Cards on a DataSet", "Card → dataset lineage",
+                  lambda: self._instance_get(f"/api/content/v1/datasources/{ds_id}/cards?drill=false") or [], n)
+        else:
+            for name in ("DataSet detail", "DataSet schema", "Cards on a DataSet"):
+                skip("instance", name, "", "no DataSet to sample")
+        pg_id = first_id(pg_res) if ok_pg else None
+        if pg_id:
+            probe("instance", "Cards on a Page", "Page → card lineage",
+                  lambda: self._instance_get(f"/api/content/v1/pages/{pg_id}/cards") or [], n)
+        else:
+            skip("instance", "Cards on a Page", "Page → card lineage", "no Page to sample")
+        probe("instance", "Beast Modes", "Calculated fields → metric views",
+              lambda: self._instance_post("/api/query/v1/functions/search", {
+                  "name": "", "filters": [{"field": "notvariable"}],
+                  "sort": {"field": "name", "ascending": True}, "limit": 1, "offset": 0}),
+              lambda r: f"OK — {(r or {}).get('totalHits', 0)} found")
+        end = int(time.time() * 1000)
+        start = end - 7 * 86400 * 1000
+        probe("instance", "Activity log", "Usage: views + distinct users",
+              lambda: self._instance_get(
+                  f"/api/audit/v1/user-audits?start={start}&end={end}&offset=0&limit=1") or [], n)
+        ok, flows = probe("instance", "DataFlows (list)", "Magic ETL + SQL DataFlow inventory",
+                          lambda: self._instance_get("/api/dataprocessing/v1/dataflows") or [], n)
+        first = (flows or [None])[0] if ok else None
+        if first:
+            fid = first.get("id")
+            probe("instance", "DataFlow detail", "Transform logic (the converter's input)",
+                  lambda: self._instance_get(f"/api/dataprocessing/v1/dataflows/{fid}"),
+                  lambda d: f"OK — {len((d or {}).get('actions') or [])} actions")
+            probe("instance", "Run history", "Usage: run count, recency, last status",
+                  lambda: self._instance_get(
+                      f"/api/dataprocessing/v1/dataflows/{fid}/executions?limit=1") or [], n)
+        else:
+            for name in ("DataFlow detail", "Run history"):
+                skip("instance", name, "", "no DataFlows returned")
 

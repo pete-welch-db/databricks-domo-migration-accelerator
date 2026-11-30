@@ -46,10 +46,11 @@ def _register_sync(fn):
 # and unit-testable without FastMCP.
 from .tools import (discovery, assessment, mapping, feasibility, transpile, plan,  # noqa: E402
                     filters, rationalize, estimate, orchestration, generate,
-                    snapshot)
+                    snapshot, projects)
 
 for _mod in (discovery, assessment, mapping, feasibility, transpile, plan,
-             filters, rationalize, estimate, orchestration, generate, snapshot):
+             filters, rationalize, estimate, orchestration, generate, snapshot,
+             projects):
     for _name in _mod.__all__:
         _register_sync(getattr(_mod, _name))
 

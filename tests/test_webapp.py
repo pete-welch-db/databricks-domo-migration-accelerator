@@ -54,10 +54,15 @@ def test_draft_gate_passes():
 
 def test_config_roundtrip():
     orig = client.get("/api/config").json()
-    updated = client.post("/api/config", json={"catalog": "unit_test_cat"}).json()
-    assert updated["catalog"] == "unit_test_cat"
-    # restore
-    client.post("/api/config", json={"catalog": orig["catalog"]})
+    assert "catalog" not in orig and "schema" not in orig   # targets are per project
+    updated = client.post("/api/config", json={"pipeline_language": "python"}).json()
+    assert updated["pipeline_language"] == "python"
+    client.post("/api/config", json={"pipeline_language": orig["pipeline_language"]})
+
+
+def test_create_requires_target():
+    r = client.post("/api/create/customer360", json={"profile": ""})
+    assert r.status_code == 400 and "catalog" in r.json()["error"]
 
 
 def test_create_writes_bundle_no_deploy():
