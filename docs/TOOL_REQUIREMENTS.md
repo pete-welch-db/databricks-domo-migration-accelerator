@@ -128,6 +128,8 @@ supported SLA (the tool is beta and best effort).
 | FR-C7 | Connect with the instance name + one access token, entered in the console; no OAuth client, CLI or redeploy. | 🟡 | Token mode on documented Product APIs; tested against simulated responses, **not yet on a real tenant**. |
 | FR-D4 | Persistence is not user-configurable in an App (the bundle provisions Lakebase). | ✅ | Removed from Config. |
 | FR-D5 | Realistic seeded demo tenant. | ✅ | `pseudo_domo_mcp/demo/`; `PSEUDO_DOMO_PROVIDER=demo`. |
+| FR-X1 | Classify each project DataSet: extract (Domo-only) / baseline / reingest / rebuild, overridable. | ✅ | `core/extract.py`; `plan_data_extraction`. |
+| FR-X2 | Generate an extraction job per project that lands Domo data in a UC volume (any cloud), S3 (Domo export with UC-vended temp creds) or reads Domo's ADLS writeback; bronze Auto Loader tables cast to the Domo schema; row-count reconcile. | 🟡 | `extract/` in the intake package; bundle validates; runner tested on simulated Domo responses, **not on a real tenant**. |
 
 ## 5. Non-functional requirements
 

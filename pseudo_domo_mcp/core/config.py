@@ -51,6 +51,10 @@ class AppConfig:
     git_repo: str = ""                      # owner/name  OR  org/project/repo
     # Where per-project intake docs (REQUIREMENTS / DESIGN) are published.
     intake_workspace_root: str = "/Workspace/Shared/domo-migration/projects"
+    # Landing Domo-only data (core/extract.py). S3 export needs a UC external
+    # location on this root and a bucket in the Domo instance's region.
+    extract_s3_root: str = ""               # s3://bucket/prefix (s3_export only)
+    extract_aws_region: str = ""            # e.g. us-east-1 (s3_export only)
     # Persistence is NOT user-configurable: a deployed App always uses the
     # Lakebase instance its bundle provisions (env); a local run uses a JSON
     # file unless PSEUDO_DOMO_STORE_BACKEND / _LAKEBASE_INSTANCE are exported.

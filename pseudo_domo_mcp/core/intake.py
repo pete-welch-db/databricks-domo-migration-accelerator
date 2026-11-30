@@ -76,8 +76,16 @@ def build_package(project: Dict[str, Any], plan: Dict[str, Any],
                 except Exception:  # noqa: BLE001
                     d["domo_beast_modes"] = []
             drafts[f["id"]] = d
+    xp = None
+    if provider is not None:
+        from . import extract as extmod
+        from . import config as cfgmod
+        cfg = cfgmod.load_config()
+        xp = extmod.build_plan(provider, project, plan,
+                               instance=os.environ.get("DOMO_INSTANCE", "") or cfg.domo_instance,
+                               s3_root=cfg.extract_s3_root, aws_region=cfg.extract_aws_region)
     return {"schema_version": 1, "generated_at": _now(), "snapshot": _snapshot_ref(),
-            "project": project, "plan": plan, "drafts": drafts}
+            "project": project, "plan": plan, "drafts": drafts, "extract": xp}
 
 
 # --------------------------------------------------------------------------- #
@@ -155,6 +163,15 @@ def render_requirements(pkg: Dict[str, Any]) -> str:
                  "yes" if f["writeback"] else "no", "yes" if f["id"] in p["shared_flows"] else "no"]
                 for f in p["flows"]],
                ["DataFlow", "Type", "Steps", "Cadence", "Owner", "Writeback", "Shared"]), ""]
+    xp = pkg.get("extract")
+    if xp:
+        sm = xp["summary"]
+        L += ["### Data that must come out of Domo", "",
+              f"{sm['extract']} DataSet(s) only exist in Domo and must be extracted; "
+              f"{sm['baseline']} card-facing output(s) are landed as parity baselines. "
+              "See DESIGN §2b and `extract/`.", "",
+              _tbl([[d["name"], d["strategy"], d["reason"]] for d in xp["datasets"]
+                    if d["strategy"] in ("extract", "baseline")], ["DataSet", "Strategy", "Why"]), ""]
     L += ["## 6. Acceptance criteria", "",
           "- [ ] **Schema parity:** every card-bound gold table/view matches its Domo DataSet "
           "column for column (names and types).",
@@ -162,6 +179,8 @@ def render_requirements(pkg: Dict[str, Any]) -> str:
           "returns the same value as Domo for the same filters (spot-check 3 periods).",
           "- [ ] **Row parity:** gold row counts match the Domo DataSets within 0.5% for the "
           "latest refresh.",
+          "- [ ] **Extracted data:** every DataSet marked `extract` lands with Domo's row count "
+          "(`extract/reconcile.sql`), using a PDP-exempt token.",
           "- [ ] **Freshness:** the Workflow refreshes at least as often as the Domo cadence above.",
           "- [ ] **Lineage:** every source in §4 lands through the ingestion path in DESIGN.md; "
           "no Domo-hosted copy remains in the chain.",
@@ -196,11 +215,28 @@ def render_design(pkg: Dict[str, Any]) -> str:
     if not (plan.get("catalog") and plan.get("schema")):
         L += ["> ⚠️ Target catalog/schema not set for this project yet. Set them in the console "
               "(Projects) or replace the `<catalog>.<schema>` placeholders.", ""]
+    xp = pkg.get("extract")
+    strat = {d["id"]: d for d in (xp or {}).get("datasets", [])}
     L += ["## 2. Ingestion", "",
-          _tbl([[d["name"], d["source_system"], _ingest(d["source_system"]),
-                 f"`{cat}.{sch}.brz_{_snake(d['name'])}`"]
+          _tbl([[d["name"], d["source_system"],
+                 "Extract from Domo (see §2b)" if strat.get(d["id"], {}).get("strategy") == "extract"
+                 else _ingest(d["source_system"]),
+                 f"`{cat}.{sch}.{'brz_domo_' if strat.get(d['id'], {}).get('strategy') == 'extract' else 'brz_'}{_snake(d['name'])}`"]
                 for d in p["datasets"] if d["role"] == "source"],
                ["Source", "System", "Databricks path", "Bronze table"]), ""]
+    if xp:
+        sm = xp["summary"]
+        L += ["### 2b. Getting data out of Domo", "",
+              f"Landing: **{xp['landing']}**. {sm['extract']} to extract, {sm['baseline']} parity "
+              f"baseline(s), {sm['reingest']} re-ingested from source, {sm['rebuild']} rebuilt by the "
+              "pipeline. The `extract/` folder has the runner (`domo_extract.py`), the bronze pipeline "
+              "(`bronze_domo.sql`), a bundle job (`domo_extract.job.yml`), `reconcile.sql`, and a README "
+              "with the S3 / ADLS options and prerequisites.", "",
+              "- **volume** (any cloud): the job pages rows out with Domo's Query API into a UC volume.",
+              "- **s3_export** (AWS): Domo writes to S3 itself using short-lived, path-scoped credentials "
+              "vended by Unity Catalog for an external location.",
+              "- **domo_writeback** (Azure): Domo's ADLS Gen2 writeback connector writes to a container "
+              "behind a UC external location; the pipeline only reads.", ""]
     L += ["## 3. Build order", "",
           "Flows are listed upstream first; each becomes one Lakeflow Declarative Pipeline "
           "(or one pipeline per project, if preferred).", ""]
@@ -265,7 +301,8 @@ def render_prompt(pkg: Dict[str, Any], folder: str) -> str:
         f"Read REQUIREMENTS.md, DESIGN.md and project.json in {folder}.",
         f"Build the Databricks version of the Domo dashboard \"{p['name']}\" in "
         f"{plan.get('catalog') or '<catalog>'}.{plan.get('schema') or '<schema>'}:",
-        "1. Create the ingestion for every source in DESIGN §2.",
+        "1. Create the ingestion for every source in DESIGN §2. For data that only lives in Domo,",
+        "   deploy extract/domo_extract.job.yml (DESIGN §2b) and run it; check extract/reconcile.sql.",
         "2. Create a Lakeflow Declarative Pipeline per flow in DESIGN §3, starting from the draft",
         "   code in DESIGN §5; complete anything marked for review.",
         "3. Create the metric views in DESIGN §6 with the Beast Mode definitions.",
@@ -322,10 +359,14 @@ def _esc(s: Any) -> str:
 # Write + publish
 # --------------------------------------------------------------------------- #
 def render_files(pkg: Dict[str, Any], folder: str) -> Dict[str, str]:
-    return {"REQUIREMENTS.md": render_requirements(pkg),
-            "DESIGN.md": render_design(pkg),
-            "GENIE_CODE_PROMPT.md": render_prompt(pkg, folder),
-            "project.json": json.dumps(pkg, indent=2, default=str)}
+    files = {"REQUIREMENTS.md": render_requirements(pkg),
+             "DESIGN.md": render_design(pkg),
+             "GENIE_CODE_PROMPT.md": render_prompt(pkg, folder),
+             "project.json": json.dumps(pkg, indent=2, default=str)}
+    if pkg.get("extract"):
+        from . import extract as extmod
+        files.update(extmod.render(pkg["extract"]))
+    return files
 
 
 def write_local(files: Dict[str, str], out_dir: str) -> List[str]:
@@ -333,6 +374,7 @@ def write_local(files: Dict[str, str], out_dir: str) -> List[str]:
     paths = []
     for name, body in files.items():
         path = os.path.join(out_dir, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(body)
         paths.append(path)
@@ -348,6 +390,8 @@ def publish_to_workspace(files: Dict[str, str], folder: str,
         from databricks.sdk.service.workspace import ImportFormat
         w = WorkspaceClient(profile=profile) if profile else WorkspaceClient()
         w.workspace.mkdirs(folder)
+        for sub in sorted({os.path.dirname(n) for n in files if "/" in n}):
+            w.workspace.mkdirs(f"{folder}/{sub}")
         for name, body in files.items():
             w.workspace.upload(f"{folder}/{name}", io.BytesIO(body.encode("utf-8")),
                                format=ImportFormat.AUTO, overwrite=True)

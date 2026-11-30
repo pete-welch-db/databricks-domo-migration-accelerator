@@ -119,9 +119,11 @@ def list_projects() -> Dict[str, Any]:
     """Every Domo page as a migration project (page + cards + datasets +
     flows + connectors), with each project's saved plan."""
     res = projmod.build_projects(get_provider())
+    from ..core import extract as extmod
     plans = projmod.all_plans()
     for p in res["projects"]:
         p["plan"] = projmod.get_plan(p["project_id"], plans.get(p["project_id"], {}))
+        p["extract_summary"] = extmod.summary(extmod.classify(p, p["plan"].get("extract_overrides")))
         p.pop("edges", None)
     return res
 
@@ -138,7 +140,8 @@ def project_detail(project_id: str) -> Dict[str, Any]:
 def project_plan(project_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     try:
         return projmod.save_plan(project_id, **{k: payload.get(k) for k in
-                                 ("catalog", "schema", "language", "wave", "build_mode", "status")})
+                                 ("catalog", "schema", "language", "wave", "build_mode", "status",
+                                  "landing", "extract_overrides")})
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
 
@@ -155,6 +158,21 @@ def project_intake(project_id: str, payload: Optional[Dict[str, Any]] = Body(def
                               profile=cfg.databricks_profile or None)
 
 
+@app.get("/api/projects/{project_id}/extract")
+def project_extract(project_id: str) -> Dict[str, Any]:
+    """How this project's data gets out of Domo: strategy per DataSet
+    (extract / baseline / reingest / rebuild) and the landing plan."""
+    from ..core import extract as extmod
+    p = projmod.get_project(get_provider(), project_id)
+    if not p:
+        return JSONResponse({"error": f"Unknown project '{project_id}'"}, status_code=404)
+    plan = p.pop("plan")
+    cfg = cfgmod.load_config()
+    return extmod.build_plan(get_provider(), p, plan,
+                             instance=os.environ.get("DOMO_INSTANCE", "") or cfg.domo_instance,
+                             s3_root=cfg.extract_s3_root, aws_region=cfg.extract_aws_region)
+
+
 @app.get("/api/projects/{project_id}/intake/preview")
 def project_intake_preview(project_id: str) -> Dict[str, Any]:
     """Render the intake docs without writing or publishing them."""
@@ -165,6 +183,8 @@ def project_intake_preview(project_id: str) -> Dict[str, Any]:
     folder = f"{cfgmod.load_config().intake_workspace_root.rstrip('/')}/{project_id}"
     files = intakemod.render_files(intakemod.build_package(p, plan, provider=get_provider()), folder)
     files.pop("project.json", None)
+    files.pop("extract/domo_extract.py", None)
+    files.pop("extract/datasets.json", None)
     return {"folder": folder, "files": files}
 
 

@@ -142,6 +142,45 @@ global default), language, wave, status, and a **build mode**:
   (deterministic, optionally LLM-enhanced) into a bundle targeting the
   project's catalog/schema.
 
+### Getting the data out of Domo
+
+Most Domo DataSets are copies of a real source system, so they're re-ingested
+from that source, not exported. Each project classifies every DataSet:
+
+| Strategy | When | What happens |
+|---|---|---|
+| `extract` | Only lives in Domo: Excel / Workbench / Sheets uploads, webforms, writeback, Domo-derived with no producing flow | Landed from Domo by the generated job |
+| `baseline` | Card-facing output of a flow | Landed once to check row/metric parity of the rebuilt gold |
+| `reingest` | Has a real source system | Lakeflow Connect / Auto Loader / federation from the source |
+| `rebuild` | Produced by a flow in the project | The migrated pipeline rebuilds it |
+
+Overrides go in the project plan (`extract_overrides`). The intake package
+gets an `extract/` folder: `domo_extract.py` (standalone runner),
+`datasets.json`, `bronze_domo.sql` (Auto Loader streaming tables cast to the
+Domo schema), `reconcile.sql` (row-count parity), `domo_extract.job.yml` +
+`databricks.yml` (`databricks bundle deploy` from the folder: land → bronze).
+
+Landing options (per project):
+
+* **`volume`** (default, any cloud): the job pages rows out with Domo's
+  documented Query API (`POST /api/query/v1/execute/export/{id}`, the same
+  access token) into a UC volume as JSON lines. On Azure the volume sits on ADLS.
+* **`s3_export`** (AWS, large tables): Domo writes the DataSet to S3 itself
+  (`POST /api/query/v1/export/{id}`, then poll). The job mints short-lived,
+  path-scoped AWS credentials from Unity Catalog
+  (`/api/2.0/unity-catalog/temporary-path-credentials`, `PATH_READ_WRITE`) and
+  hands them to Domo, so no long-lived keys are shared. Needs a UC external
+  location on the bucket, an explicit `EXTERNAL USE LOCATION` grant, external
+  data access on the metastore, and the bucket in the Domo instance's region.
+  Set the S3 root and region in Config.
+* **`domo_writeback`** (Azure, Domo-side): a Domo admin points Domo's Azure
+  Data Lake Storage Gen2 writeback connector at a container behind a UC
+  external location; the bronze pipeline only reads. (Domo Cloud Amplifier can
+  also write Magic ETL outputs straight to Unity Catalog tables.)
+
+Domo applies PDP row-level security to exports: use an admin / PDP-exempt
+user's token. `reconcile.sql` compares landed rows to Domo's row counts.
+
 ### Connecting to Domo: one access token
 
 On the **Connect** step, enter the instance name (`acme` for acme.domo.com)
