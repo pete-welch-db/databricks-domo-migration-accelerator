@@ -303,6 +303,8 @@
         <p class="muted small">Industry data model selection is now a wizard step (Model). Current: <span id="cfg-models-current"></span></p>
         <h4>Genie Code intake docs</h4>
         <label>Workspace folder <input id="cfg-intake-root" type="text" placeholder="/Workspace/Shared/domo-migration/projects" /></label>
+        <label>S3 landing root (S3 export only) <input id="cfg-s3-root" type="text" placeholder="s3://bucket/domo-landing" /></label>
+        <label>AWS region (S3 export only) <input id="cfg-aws-region" type="text" placeholder="us-east-1" /></label>
         <p class="muted small">Each project's REQUIREMENTS.md, DESIGN.md, project.json and Genie Code prompt are published to <code>&lt;folder&gt;/&lt;project&gt;</code>. The Domo source is chosen on the Connect step; state is stored in the Lakebase instance the bundle provisions (<span id="cfg-store-note"></span>).</p>
         <h4>AI enhancement (optional)</h4>
         <p class="muted small">Point at a Databricks model serving endpoint to enhance mapping, Beast Mode &amp; SQL translation, and governance rationale. Off = fully deterministic/offline. Token from <code>DATABRICKS_TOKEN</code>.</p>

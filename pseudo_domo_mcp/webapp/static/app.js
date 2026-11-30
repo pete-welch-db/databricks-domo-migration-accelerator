@@ -888,7 +888,8 @@ function projectCard(p) {
     <div class="pj-head">
       <div><div class="pj-title">${esc(p.name)}</div>
         <div class="muted small">${n.cards} cards · ${n.beast_modes} Beast Modes · ${n.flows} flows · ${n.datasets} datasets · ${p.page.views} views by ${p.page.viewers} people</div>
-        <div class="muted small">Sources: ${esc(p.connectors.join(", ") || "—")}</div></div>
+        <div class="muted small">Sources: ${esc(p.connectors.join(", ") || "—")}</div>
+        ${p.extract_summary ? `<div class="muted small" title="How the data gets out of Domo">Data: <b>${p.extract_summary.extract}</b> to extract from Domo · <b>${p.extract_summary.reingest}</b> re-ingested from source · <b>${p.extract_summary.baseline}</b> parity baseline${p.extract_summary.baseline === 1 ? "" : "s"}</div>` : ""}</div>
       <div class="badges">
         <span class="chip">${esc(pl.status)}</span>
         ${shared ? `<span class="chip warn" title="Assets other projects also use — migrate once, reuse">${shared} shared</span>` : ""}
@@ -900,6 +901,10 @@ function projectCard(p) {
       <label>Schema <input data-k="schema" value="${esc(pl.schema)}" placeholder="required"></label>
       <label>Wave <input data-k="wave" value="${esc(pl.wave)}" placeholder="e.g. Wave 1"></label>
       <label>Language <select data-k="language"><option value="sql">SDP SQL</option><option value="python">SDP Python</option></select></label>
+      <label title="How Domo-only data lands in Databricks">Domo data landing <select data-k="landing">
+        <option value="volume">UC volume (any cloud, Query API)</option>
+        <option value="s3_export">S3 export (AWS, Domo writes)</option>
+        <option value="domo_writeback">ADLS writeback (Azure, Domo-side)</option></select></label>
     </div>
     <div class="pj-modes">
       <label class="pj-mode"><input type="radio" name="mode-${id}" value="genie_code" ${pl.build_mode !== "ui" ? "checked" : ""}>
@@ -919,6 +924,7 @@ function wireProject(p) {
   const el = document.getElementById(`pj-${p.project_id}`);
   if (!el) return;
   $(`select[data-k="language"]`, el).value = p.plan.language || "sql";
+  $(`select[data-k="landing"]`, el).value = p.plan.landing || "volume";
   const modeOf = () => ($(`input[name="mode-${p.project_id}"]:checked`, el) || {}).value || "genie_code";
   const goBtn = $(`[data-act="go"]`, el);
   const syncGo = () => { goBtn.textContent = modeOf() === "ui" ? "Build here →" : "Publish to workspace"; };
@@ -976,6 +982,7 @@ async function openConfig() {
   const c = state.config;
   $("#cfg-profile").value = c.databricks_profile || "";
   $("#cfg-intake-root").value = c.intake_workspace_root || "";
+  $("#cfg-s3-root").value = c.extract_s3_root || ""; $("#cfg-aws-region").value = c.extract_aws_region || "";
   $("#cfg-store-note").textContent = c.store || "";
   $("#cfg-language").value = c.pipeline_language || "sql";
   $("#cfg-llm").value = c.llm_endpoint || ""; $("#cfg-host").value = c.databricks_host || "";
@@ -994,6 +1001,7 @@ async function saveConfig() {
   const u = { databricks_profile: $("#cfg-profile").value,
     pipeline_language: $("#cfg-language").value,
     intake_workspace_root: $("#cfg-intake-root").value,
+    extract_s3_root: $("#cfg-s3-root").value, extract_aws_region: $("#cfg-aws-region").value,
     llm_endpoint: $("#cfg-llm").value, databricks_host: $("#cfg-host").value,
     git_provider: $("#cfg-git-provider").value, git_repo: $("#cfg-git-repo").value };
   state.config = await api("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(u) });

@@ -243,7 +243,11 @@ def get_plan(project_id: str, rec: Optional[Dict[str, Any]] = None) -> Dict[str,
             "schema": rec.get("schema", ""), "language": rec.get("language", "sql"),
             "wave": rec.get("wave", ""), "build_mode": rec.get("build_mode", "genie_code"),
             "status": rec.get("status", "not started"),
-            "intake_path": rec.get("intake_path", ""), "updated_at": rec.get("updated_at")}
+            "intake_path": rec.get("intake_path", ""),
+            # How Domo-only data is landed (core/extract.py) + per-DataSet overrides.
+            "landing": rec.get("landing", "volume"),
+            "extract_overrides": rec.get("extract_overrides", {}),
+            "updated_at": rec.get("updated_at")}
 
 
 def save_plan(project_id: str, **fields) -> Dict[str, Any]:
@@ -255,6 +259,12 @@ def save_plan(project_id: str, **fields) -> Dict[str, Any]:
         raise ValueError(f"build_mode must be one of {BUILD_MODES}")
     if cur["status"] not in STATUSES:
         raise ValueError(f"status must be one of {STATUSES}")
+    from .extract import LANDINGS, STRATEGIES
+    if cur["landing"] not in LANDINGS:
+        raise ValueError(f"landing must be one of {LANDINGS}")
+    if not isinstance(cur["extract_overrides"], dict) or \
+            any(v not in STRATEGIES for v in cur["extract_overrides"].values()):
+        raise ValueError(f"extract_overrides values must be one of {STRATEGIES}")
     cur["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     store.get_store().put("projects", project_id, cur)
     return cur

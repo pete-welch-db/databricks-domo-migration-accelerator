@@ -54,7 +54,10 @@ def test_intake_package_contents(tmp_path):
                if p["name"] == "Aftermarket Executive")
     projects.save_plan(pid, catalog="mfg", schema="aftermarket")
     r = intake.generate(fp, pid, publish=False, local_root=str(tmp_path))
-    assert set(r["files"]) == {"REQUIREMENTS.md", "DESIGN.md", "GENIE_CODE_PROMPT.md", "project.json"}
+    assert {"REQUIREMENTS.md", "DESIGN.md", "GENIE_CODE_PROMPT.md", "project.json",
+            "extract/domo_extract.py", "extract/bronze_domo.sql", "extract/domo_extract.job.yml",
+            "extract/databricks.yml", "extract/reconcile.sql", "extract/README.md",
+            "extract/datasets.json"} == set(r["files"])
     req = open(os.path.join(tmp_path, pid, "REQUIREMENTS.md")).read()
     des = open(os.path.join(tmp_path, pid, "DESIGN.md")).read()
     assert "## 6. Acceptance criteria" in req and "Claim Rate" in req
