@@ -26,6 +26,9 @@ from fastapi.staticfiles import StaticFiles
 
 from ..core.domo_client import get_provider, provider_mode
 from ..core import snapshot
+from ..core import projects as projmod
+from ..core import intake as intakemod
+from ..core import domo_auth
 from ..core import runtime
 from ..core import config as cfgmod
 from ..core import gitlink
@@ -45,6 +48,10 @@ from ..tools import filters as filtersmod
 from ..tools import rationalize as ratmod
 from ..tools import estimate as estmod
 from ..tools import orchestration as orchmod
+
+# Honor the Domo source the user last chose in the console (bundle env only
+# sets the initial default).
+domo_auth.apply_persisted()
 
 app = FastAPI(title="Pseudo-Domo Migration Console")
 
@@ -104,6 +111,84 @@ def inventory(asset_type: str = "", search: str = "") -> Dict[str, Any]:
 def snapshot_status() -> Dict[str, Any]:
     """The stored Domo snapshot (latest metadata + whether a capture is running)."""
     return snapshot.status()
+
+
+# ------------------------------------------------------------ projects ------
+@app.get("/api/projects")
+def list_projects() -> Dict[str, Any]:
+    """Every Domo page as a migration project (page + cards + datasets +
+    flows + connectors), with each project's saved plan."""
+    res = projmod.build_projects(get_provider())
+    for p in res["projects"]:
+        p["plan"] = projmod.get_plan(p["project_id"])
+        p.pop("edges", None)
+    return res
+
+
+@app.get("/api/projects/{project_id}")
+def project_detail(project_id: str) -> Dict[str, Any]:
+    p = projmod.get_project(get_provider(), project_id)
+    if not p:
+        return JSONResponse({"error": f"Unknown project '{project_id}'"}, status_code=404)
+    return p
+
+
+@app.post("/api/projects/{project_id}/plan")
+def project_plan(project_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    try:
+        return projmod.save_plan(project_id, **{k: payload.get(k) for k in
+                                 ("catalog", "schema", "language", "wave", "build_mode", "status")})
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@app.post("/api/projects/{project_id}/intake")
+def project_intake(project_id: str, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+    """Write the project's REQUIREMENTS.md / DESIGN.md / project.json /
+    GENIE_CODE_PROMPT.md and publish them to the workspace folder."""
+    payload = payload or {}
+    cfg = cfgmod.load_config()
+    return intakemod.generate(get_provider(), project_id,
+                              workspace_root=payload.get("workspace_root") or cfg.intake_workspace_root,
+                              publish=payload.get("publish", True),
+                              profile=cfg.databricks_profile or None)
+
+
+@app.get("/api/projects/{project_id}/intake/preview")
+def project_intake_preview(project_id: str) -> Dict[str, Any]:
+    """Render the intake docs without writing or publishing them."""
+    p = projmod.get_project(get_provider(), project_id)
+    if not p:
+        return JSONResponse({"error": f"Unknown project '{project_id}'"}, status_code=404)
+    plan = p.pop("plan")
+    folder = f"{cfgmod.load_config().intake_workspace_root.rstrip('/')}/{project_id}"
+    files = intakemod.render_files(intakemod.build_package(p, plan, provider=get_provider()), folder)
+    files.pop("project.json", None)
+    return {"folder": folder, "files": files}
+
+
+# ------------------------------------------------------------ domo auth -----
+@app.get("/api/domo/status")
+def domo_status() -> Dict[str, Any]:
+    return domo_auth.status()
+
+
+@app.post("/api/domo/connect")
+def domo_connect(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    """One-token connect: {instance, token}. Saves, switches to live, tests."""
+    try:
+        return domo_auth.connect(payload.get("instance", ""), payload.get("token", ""))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@app.post("/api/domo/source")
+def domo_source(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    """Switch source: demo | fixture | snapshot | live."""
+    try:
+        return domo_auth.use_source(payload.get("mode", ""))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
 
 
 @app.get("/api/history")
@@ -250,8 +335,18 @@ def create(lineage_id: str, payload: Optional[Dict[str, Any]] = Body(default=Non
     """
     payload = payload or {}
     cfg = cfgmod.load_config()
-    catalog = payload.get("catalog") or cfg.catalog
-    schema = payload.get("schema") or cfg.schema
+    catalog = (payload.get("catalog") or "").strip()
+    schema = (payload.get("schema") or "").strip()
+    if not (catalog and schema):
+        # No global default: the target belongs to the project / asset.
+        proj = payload.get("project_id")
+        if proj:
+            plan = projmod.get_plan(proj)
+            catalog = catalog or plan.get("catalog", "")
+            schema = schema or plan.get("schema", "")
+    if not (catalog and schema):
+        return JSONResponse({"error": "Set the target catalog and schema for this "
+                                      "asset (or its project) before Create."}, status_code=400)
     profile = payload.get("profile", cfg.databricks_profile)
     language = payload.get("language") or cfg.pipeline_language
     from ..core.generators import DEFAULT_TARGETS

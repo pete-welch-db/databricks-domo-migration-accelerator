@@ -15,3 +15,6 @@ generated/
 .pseudo_domo_config.json
 .pseudo_domo_state.json
 .pseudo_domo_patterns.json
+
+# agent worktrees
+.claude/

@@ -123,7 +123,7 @@ The MCP server runs with `PSEUDO_DOMO_PROVIDER=snapshot`: it replays the latest
 snapshot from the same Lakebase instance and reads the same decisions, so a
 Genie Code session starts from the real assessment, with no Domo credentials
 in the MCP app. Set `PSEUDO_DOMO_SNAPSHOT_TRIPLETS=0` to skip triplet capture on
-very large tenants. Design detail: [docs/DESIGN.md](docs/DESIGN.md).
+very large tenants. Design detail: [docs/TOOL_DESIGN.md](docs/TOOL_DESIGN.md).
 
 ## Requirements
 
@@ -393,8 +393,8 @@ tests/                 end-to-end pytest
 
 - **[docs/GUIDE.md](docs/GUIDE.md)** — install, the full Assess → Rationalize →
   Convert → Reconcile workflow, the MCP tool + REST reference, and going live.
-- **[docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)** — what it must do, with IDs, status and acceptance criteria.
-- **[docs/DESIGN.md](docs/DESIGN.md)** — architecture, store and snapshot design, MCP wiring, deployment, open questions.
+- **[docs/TOOL_REQUIREMENTS.md](docs/TOOL_REQUIREMENTS.md)** — what it must do, with IDs, status and acceptance criteria.
+- **[docs/TOOL_DESIGN.md](docs/TOOL_DESIGN.md)** — architecture, store and snapshot design, MCP wiring, deployment, open questions.
 - **[docs/FAQ.md](docs/FAQ.md)** — what it is, how it relates to Lakebridge,
   scoring/usage, dispositions & surfaces, orchestration, estimation, and more.
 

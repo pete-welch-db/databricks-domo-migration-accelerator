@@ -18,6 +18,8 @@ backend. The store records:
                      run history, Magic ETL / SQL / Beast Mode triplets), keyed
                      by snapshot id; `snapshot_index["latest"]` points at the
                      newest one. This is what the MCP server reads.
+  * projects       — per-project decisions (target catalog/schema, language,
+                     wave, build mode, status, intake-doc path)
   * uploads        — manually uploaded Magic ETL triplets (durable in an App,
                      where local disk is ephemeral)
 
@@ -46,7 +48,7 @@ _LOCAL_PATH = os.path.join(_REPO_ROOT, ".pseudo_domo_state.json")
 # Lakebase conventions of namespacing app tables).
 _TABLES = ("scans", "asset_status", "mappings", "bundles",
            "filter_sets", "rationalizations", "config",
-           "snapshots", "snapshot_index", "uploads")
+           "snapshots", "snapshot_index", "uploads", "projects")
 
 
 class StateStore(ABC):

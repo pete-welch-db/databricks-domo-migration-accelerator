@@ -41,26 +41,14 @@
     <section class="phase" data-phase="configure">
       <div class="phase-card">
         <h1>Configure</h1>
-        <p class="muted">Set your Databricks target and how you'll connect to Domo. Nothing is sent anywhere yet; secrets stay in your environment.</p>
-        <h4>Databricks target</h4>
+        <p class="muted">Where generated work deploys from. You pick the Domo source on the next step.</p>
+        <h4>Databricks workspace</h4>
         <div class="fieldgrid">
           <label>Workspace host <input id="w-host" type="text" placeholder="https://your-workspace.cloud.databricks.com" /></label>
           <label>CLI profile <input id="w-profile" type="text" placeholder="(empty = generate files only)" /></label>
-          <label>Catalog <input id="w-catalog" type="text" /></label>
-          <label>Schema <input id="w-schema" type="text" /></label>
         </div>
-        <p class="muted small">The CLI profile (<code>databricks auth login</code>, OAuth) encodes the host + auth used to deploy. Empty profile = Build writes a deployable bundle without deploying.</p>
-        <h4>Domo source</h4>
-        <div class="fieldgrid">
-          <label>Provider
-            <select id="w-provider">
-              <option value="fixture">fixture — offline sample tenant</option>
-              <option value="live">live — Domo REST (OAuth2 client_credentials)</option>
-            </select>
-          </label>
-          <label>Domo client ID <input id="w-domo-id" type="text" placeholder="(live only)" /></label>
-        </div>
-        <p class="muted small" id="w-secret-note"></p>
+        <p class="muted small">Only needed when running locally and deploying from here (<code>databricks auth login</code>). In a Databricks App this is automatic.
+          There's no global catalog/schema: <b>each project sets its own target</b> on the Projects step.</p>
         <div class="phase-actions">
           <button class="btn primary" data-next>Save & Connect →</button>
         </div>
@@ -71,7 +59,24 @@
     <section class="phase hidden" data-phase="connect">
       <div class="phase-card">
         <h1>Connect</h1>
-        <p class="muted">Connect to your Domo tenant and run the discovery scan in one step. In <b>fixture</b> mode this uses the bundled sample estate.</p>
+        <p class="muted">Pick the Domo source, then scan it. Every scan is saved to Lakebase as the migration record.</p>
+        <div class="source-grid">
+          <div class="source-card" id="src-demo">
+            <h4>Demo tenant</h4>
+            <p class="muted small">A realistic fictional manufacturer: dozens of pages, cards, Magic ETL and SQL DataFlows, shared datasets, copies of copies and 90 days of usage. No Domo account needed.</p>
+            <button id="btn-use-demo" class="btn ghost">Use the demo tenant</button>
+          </div>
+          <div class="source-card" id="src-live">
+            <h4>Your Domo</h4>
+            <p class="muted small">Just two things: your instance name and <b>one access token</b> (Domo Admin → Authentication → Access Tokens). The token is saved to the App's secret scope, never to config.</p>
+            <div class="fieldgrid">
+              <label>Instance <input id="d-instance" type="text" placeholder="acme  (for acme.domo.com)" /></label>
+              <label>Access token <input id="d-token" type="password" placeholder="paste token" autocomplete="off" /></label>
+            </div>
+            <button id="btn-domo-connect" class="btn primary">Save &amp; test</button>
+          </div>
+        </div>
+        <div id="source-status" class="muted small"></div>
         <div id="connect-status" class="connect-status">Not connected.</div>
         <div id="conn-test" class="conn-test hidden"></div>
         <p class="muted small conn-hint">Not sure the credentials are right? <b>Test connection</b> calls each Domo API once and shows exactly which ones work, without running the scan.
@@ -146,6 +151,23 @@
       <div id="plan-body"></div>
       <div class="phase-actions">
         <button class="btn ghost" data-prev>← Back</button>
+        <button class="btn primary" data-next>Projects →</button>
+      </div>
+    </section>
+
+    <!-- ============ PHASE: PROJECTS ============ -->
+    <section class="phase hidden" data-phase="projects">
+      <div class="phase-head"><div><h1>Projects</h1><p class="muted">Migrate project by project: each Domo page with its cards, the datasets they read, the flows that build them, and the sources at the top. Set each project's target, then <b>build it here</b> or <b>hand it to Genie Code</b> with generated intake docs.</p></div></div>
+      <div id="projects-summary" class="muted small"></div>
+      <div id="projects-body" class="projects"></div>
+      <div id="intake-preview" class="modal hidden">
+        <div class="modal-card wide">
+          <div class="modal-head"><span id="ip-title">Intake docs</span><button id="ip-close" class="btn ghost">✕</button></div>
+          <div class="modal-body"><div id="ip-tabs" class="tabs"></div><pre id="ip-body" class="code" style="max-height:60vh"></pre></div>
+        </div>
+      </div>
+      <div class="phase-actions">
+        <button class="btn ghost" data-prev>← Back</button>
         <button class="btn primary" data-next>Build →</button>
       </div>
     </section>
@@ -209,7 +231,7 @@
               </div>
             </section>
             <section id="stage-create" class="stage hidden">
-              <p class="muted small">Per-asset target — a domain/BU may use its own catalog/schema. Defaults come from Config.</p>
+              <p class="muted small">Target for this asset. Pre-filled from its project when you came from Projects; there is no global default.</p>
               <div class="create-config">
                 <label>Catalog <input id="c-catalog" type="text" /></label>
                 <label>Schema <input id="c-schema" type="text" /></label>
@@ -271,25 +293,17 @@
     <div class="modal-card">
       <div class="modal-head"><span>Configuration</span><button id="cfg-close" class="btn ghost">✕</button></div>
       <div class="modal-body">
-        <h4>Databricks target</h4>
-        <label>Catalog <input id="cfg-catalog" type="text" /></label>
-        <label>Schema <input id="cfg-schema" type="text" /></label>
-        <label>CLI profile <input id="cfg-profile" type="text" /></label>
+        <h4>Databricks</h4>
+        <label>CLI profile (local runs) <input id="cfg-profile" type="text" /></label>
         <h4>Generated pipeline</h4>
         <label>Language
           <select id="cfg-language"><option value="sql">SDP SQL</option><option value="python">SDP Python (notebook)</option></select>
         </label>
         <p class="muted small">Default language for generated Lakeflow Declarative Pipelines; overridable per asset at Create.</p>
         <p class="muted small">Industry data model selection is now a wizard step (Model). Current: <span id="cfg-models-current"></span></p>
-        <h4>Domo source</h4>
-        <label>Provider <select id="cfg-provider"><option value="fixture">fixture</option><option value="live">live</option></select></label>
-        <label>Domo client ID <input id="cfg-domo-id" type="text" /></label>
-        <p class="muted small" id="cfg-secret"></p>
-        <h4>Persistence</h4>
-        <label>State store
-          <select id="cfg-store"><option value="local">local file</option><option value="lakebase">Lakebase (Postgres)</option></select>
-        </label>
-        <label>Lakebase instance <input id="cfg-lakebase" type="text" placeholder="(lakebase only)" /></label>
+        <h4>Genie Code intake docs</h4>
+        <label>Workspace folder <input id="cfg-intake-root" type="text" placeholder="/Workspace/Shared/domo-migration/projects" /></label>
+        <p class="muted small">Each project's REQUIREMENTS.md, DESIGN.md, project.json and Genie Code prompt are published to <code>&lt;folder&gt;/&lt;project&gt;</code>. The Domo source is chosen on the Connect step; state is stored in the Lakebase instance the bundle provisions (<span id="cfg-store-note"></span>).</p>
         <h4>AI enhancement (optional)</h4>
         <p class="muted small">Point at a Databricks model serving endpoint to enhance mapping, Beast Mode &amp; SQL translation, and governance rationale. Off = fully deterministic/offline. Token from <code>DATABRICKS_TOKEN</code>.</p>
         <label>Model serving endpoint <input id="cfg-llm" type="text" placeholder="(empty = deterministic only)" /></label>

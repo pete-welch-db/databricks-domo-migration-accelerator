@@ -1,6 +1,6 @@
 # Design — Databricks Domo Migration Accelerator
 
-Status as of 2026-11-30. Requirements are in [REQUIREMENTS.md](./REQUIREMENTS.md)
+Status as of 2026-11-30. Requirements are in [TOOL_REQUIREMENTS.md](./TOOL_REQUIREMENTS.md)
 (IDs like FR-S4 are referenced below). Written for people and for coding agents:
 section 10 lists concrete questions to analyze.
 

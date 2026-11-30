@@ -1,6 +1,6 @@
 # Requirements — Databricks Domo Migration Accelerator
 
-Status as of 2026-11-30. Companion docs: [DESIGN.md](./DESIGN.md) (how it's
+Status as of 2026-11-30. Companion docs: [TOOL_DESIGN.md](./TOOL_DESIGN.md) (how it's
 built), [GUIDE.md](./GUIDE.md) (how to use it), [FAQ.md](./FAQ.md).
 
 This document is written to be read by people **and** by coding agents (Genie

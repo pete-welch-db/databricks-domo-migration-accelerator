@@ -17,10 +17,12 @@
 #   ./deploy/deploy.sh -p <cli-profile> [-t dev|prod] [--live --instance <domo-subdomain>]
 #                      [--set-creds] [--with-mcp] [--scope <secret-scope>] [--llm <endpoint>]
 #
-#   (default)      demo mode: built-in fixture data, Domo secrets get placeholders
-#   --live         point at your Domo tenant; prompts for any missing credential
+#   (default)      demo mode: the built-in demo tenant. Connect your Domo later
+#                  in the console (Connect step: instance + ONE access token).
+#   --live         start on your Domo tenant; prompts for the access token
 #   --instance     Domo instance subdomain, e.g. "acme" for acme.domo.com
-#   --set-creds    re-prompt for all three Domo credentials (rotate / replace placeholders)
+#   --oauth        also prompt for an OAuth client ID/secret (legacy; optional)
+#   --set-creds    re-prompt for the credentials (rotate / replace placeholders)
 #   --llm          model serving endpoint for LLM recommendations (default databricks-claude-sonnet-5)
 #   --with-mcp     also deploy the MCP app (name mcp-<console name>, for Genie Code / Claude Code);
 #                  it reads the console's Lakebase record, so no Domo credentials of its own
@@ -29,10 +31,10 @@
 # (databricks auth login --host <workspace-url> --profile <name>), and jq.
 set -euo pipefail
 
-PROFILE="" TARGET="dev" PROVIDER="fixture" INSTANCE="none" SCOPE="domo-migration"
-SET_CREDS=0 WITH_MCP=0 LLM=""
+PROFILE="" TARGET="dev" PROVIDER="demo" INSTANCE="none" SCOPE="domo-migration"
+SET_CREDS=0 WITH_MCP=0 LLM="" OAUTH=0
 
-usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -p|--profile)  PROFILE="$2"; shift 2 ;;
@@ -41,6 +43,7 @@ while [[ $# -gt 0 ]]; do
     --instance)    INSTANCE="$2"; shift 2 ;;
     --scope)       SCOPE="$2"; shift 2 ;;
     --set-creds)   SET_CREDS=1; shift ;;
+    --oauth)       OAUTH=1; shift ;;
     --llm)         LLM="$2"; shift 2 ;;
     --with-mcp)    WITH_MCP=1; shift ;;
     -h|--help)     usage 0 ;;
@@ -50,8 +53,8 @@ done
 [[ -n "$PROFILE" ]] || { echo "ERROR: -p <cli-profile> is required." >&2; usage 1; }
 command -v jq >/dev/null || { echo "ERROR: jq is required." >&2; exit 1; }
 if [[ "$PROVIDER" == "live" && "$INSTANCE" == "none" ]]; then
-  echo "WARN: --live without --instance: census + audit (usage) work, but Magic ETL"
-  echo "      internals, run history and Beast Modes need the Domo instance API."
+  echo "ERROR: --live needs --instance <domo-subdomain> (the access token is per instance)." >&2
+  exit 1
 fi
 
 cd "$(dirname "$0")/.."
@@ -68,15 +71,15 @@ if ! "${DB[@]}" secrets list-scopes -o json | jq -e --arg s "$SCOPE" '.[]? | sel
   echo "created scope $SCOPE"
 fi
 existing=$("${DB[@]}" secrets list-secrets "$SCOPE" -o json | jq -r '.[]?.key')
-put_secret() {  # key, prompt
-  local key="$1" prompt="$2" val=""
+put_secret() {  # key, prompt, [ask=1]
+  local key="$1" prompt="$2" ask="${3:-1}" val=""
   local have=0; grep -qx "$key" <<<"$existing" && have=1
   # A demo-mode placeholder doesn't count as a real credential in live mode.
   if [[ $have -eq 1 && "$PROVIDER" == "live" ]]; then
     local cur; cur=$("${DB[@]}" secrets get-secret "$SCOPE" "$key" -o json 2>/dev/null | jq -r '.value // empty' | base64 --decode 2>/dev/null || true)
     [[ "$cur" == "not-set" ]] && have=0
   fi
-  if [[ "$PROVIDER" == "live" && ( $SET_CREDS -eq 1 || $have -eq 0 ) ]]; then
+  if [[ "$PROVIDER" == "live" && $ask -eq 1 && ( $SET_CREDS -eq 1 || $have -eq 0 ) ]]; then
     read -r -s -p "$prompt: " val; echo
     [[ -n "$val" ]] || val="not-set"
   elif [[ $have -eq 1 && $SET_CREDS -eq 0 ]]; then
@@ -87,9 +90,10 @@ put_secret() {  # key, prompt
   "${DB[@]}" secrets put-secret "$SCOPE" "$key" --string-value "$val"
   echo "  $key: set"
 }
-put_secret domo-client-id       "Domo API client ID"
-put_secret domo-client-secret   "Domo API client secret"
-put_secret domo-developer-token "Domo developer token (Admin > Security > Access tokens; Enter to skip)"
+# One access token reads everything; the OAuth client is optional (--oauth).
+put_secret domo-developer-token "Domo access token (Admin > Authentication > Access Tokens)"
+put_secret domo-client-id       "Domo API client ID (optional)"     "$OAUTH"
+put_secret domo-client-secret   "Domo API client secret (optional)" "$OAUTH"
 
 # --- 2. bundle deploy -----------------------------------------------------------
 step "databricks bundle deploy (${TARGET})"
@@ -123,6 +127,12 @@ ensure_role() {  # app name
   fi
 }
 ensure_role "$APP"
+
+# Let the console save a Domo access token pasted on the Connect step (it
+# writes the same secret key its secret resource injects at start).
+CONSOLE_SP=$("${DB[@]}" apps get "$APP" -o json | jq -r '.service_principal_client_id')
+"${DB[@]}" secrets put-acl "$SCOPE" "$CONSOLE_SP" WRITE >/dev/null
+echo "  $APP can write Domo credentials to scope $SCOPE"
 
 # --- 4. start the console (bundle run applies the bundle's env; plain `apps deploy` would not)
 step "Starting $APP"
