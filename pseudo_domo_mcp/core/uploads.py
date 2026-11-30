@@ -264,21 +264,95 @@ def register_upload(flow: Dict[str, Any],
         "uploaded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
     _write(os.path.join(d, "meta.json"), meta)
+    # Durable copy in the state store (Lakebase in an App, where local disk is
+    # ephemeral and per-replica). Disk stays as the transpiler's working copy.
+    try:
+        _store().put("uploads", lid, {"meta": meta, "flow": flow,
+                                      "schema": schema, "card": card})
+    except Exception:  # noqa: BLE001 — persistence must never block an upload
+        pass
     return meta
+
+
+def _store():
+    from . import store
+    return store.get_store()
+
+
+def _stored(lineage_id: str) -> Optional[Dict[str, Any]]:
+    try:
+        return _store().get("uploads", lineage_id)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def get_triplet(lineage_id: str) -> Optional[Dict[str, Any]]:
+    """An uploaded lineage's triplet as dicts {dataflow, schema, card}, from
+    the store (or disk), for providers that need it in memory."""
+    rec = _stored(lineage_id)
+    if rec:
+        return {"dataflow": rec["flow"], "schema": rec["schema"], "card": rec.get("card") or {}}
+    d = os.path.join(_UPLOAD_ROOT, lineage_id)
+    if not os.path.isdir(d):
+        return None
+    out: Dict[str, Any] = {}
+    for fn in os.listdir(d):
+        with open(os.path.join(d, fn), "r", encoding="utf-8") as fh:
+            doc = json.load(fh)
+        if fn.startswith("dataflow_"):
+            out["dataflow"] = doc
+        elif fn.startswith("dataset_"):
+            out["schema"] = doc
+        elif fn.startswith("card_"):
+            out["card"] = doc
+    return out if "dataflow" in out and "schema" in out else None
+
+
+def _rematerialize(lineage_id: str) -> Optional[str]:
+    """Rebuild an upload's on-disk triplet from the store (e.g. after an App
+    restart wiped the disk). Returns the dir, or None if not stored."""
+    rec = _stored(lineage_id)
+    if not rec:
+        return None
+    flow, meta = rec["flow"], rec.get("meta", {})
+    is_sql = str(flow.get("databaseType", "MAGIC")).upper() == "SQL"
+    d = os.path.join(_UPLOAD_ROOT, lineage_id)
+    os.makedirs(d, exist_ok=True)
+    _write(os.path.join(d, f"dataflow_{lineage_id}_{'sql' if is_sql else 'magic_etl'}.json"), flow)
+    _write(os.path.join(d, f"dataset_{lineage_id}_schema.json"), rec["schema"])
+    _write(os.path.join(d, f"card_{lineage_id}_beastmodes.json"), rec.get("card") or {})
+    _write(os.path.join(d, "meta.json"), meta)
+    return d
 
 
 def triplet_dir(lineage_id: str) -> Optional[str]:
     """Directory holding an uploaded lineage's triplet, or None."""
     d = os.path.join(_UPLOAD_ROOT, lineage_id)
-    return d if os.path.isdir(d) else None
+    if os.path.isdir(d):
+        return d
+    if not lineage_id.startswith("upload_"):
+        return None   # cheap miss for provider lineages
+    return _rematerialize(lineage_id)
 
 
 def list_uploads() -> List[Dict[str, Any]]:
-    """All persisted uploaded build-assets (newest first)."""
-    if not os.path.isdir(_UPLOAD_ROOT):
-        return []
+    """All persisted uploaded build-assets (newest first): the store's records
+    plus anything only on local disk (pre-store uploads)."""
     out: List[Dict[str, Any]] = []
+    seen = set()
+    try:
+        for rec in _store().list("uploads"):
+            m = rec.get("meta") or {}
+            if m.get("triplet_lineage_id"):
+                seen.add(m["triplet_lineage_id"]); out.append(m)
+    except Exception:  # noqa: BLE001
+        pass
+    if not os.path.isdir(_UPLOAD_ROOT):
+        out.sort(key=lambda m: m.get("uploaded_at", ""), reverse=True)
+        return out
     for name in os.listdir(_UPLOAD_ROOT):
+        if name in seen:
+            continue
         meta_path = os.path.join(_UPLOAD_ROOT, name, "meta.json")
         if os.path.exists(meta_path):
             try:
@@ -291,6 +365,9 @@ def list_uploads() -> List[Dict[str, Any]]:
 
 
 def get_upload(lineage_id: str) -> Optional[Dict[str, Any]]:
+    rec = _stored(lineage_id)
+    if rec and rec.get("meta"):
+        return rec["meta"]
     meta_path = os.path.join(_UPLOAD_ROOT, lineage_id, "meta.json")
     if not os.path.exists(meta_path):
         return None
@@ -313,11 +390,16 @@ def upload_schema_columns(lineage_id: str) -> Optional[List[Dict[str, str]]]:
 
 def delete_upload(lineage_id: str) -> bool:
     import shutil
-    d = triplet_dir(lineage_id)
-    if not d:
-        return False
-    shutil.rmtree(d, ignore_errors=True)
-    return True
+    removed = False
+    try:
+        removed = _store().delete("uploads", lineage_id)
+    except Exception:  # noqa: BLE001
+        pass
+    d = os.path.join(_UPLOAD_ROOT, lineage_id)
+    if os.path.isdir(d):
+        shutil.rmtree(d, ignore_errors=True)
+        removed = True
+    return removed
 
 
 # --------------------------------------------------------------------------- #

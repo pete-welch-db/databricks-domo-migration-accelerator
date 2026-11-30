@@ -3,7 +3,9 @@
 Env-driven so the same server binary runs offline (fixtures) in dev and, once
 credentials land, against the live tenant with no code change:
 
-    PSEUDO_DOMO_PROVIDER = "fixture" (default) | "live"
+    PSEUDO_DOMO_PROVIDER = "fixture" (default) | "live" | "snapshot"
+                           snapshot = replay the last scan stored in the state
+                           store (Lakebase in an App); no Domo creds needed.
     PSEUDO_DOMO_FIXTURES = path to fixtures/ (default: repo fixtures/)
     DOMO_CLIENT_ID / DOMO_CLIENT_SECRET = live credentials (live mode only)
 """
@@ -27,9 +29,16 @@ def _env(name: str) -> str:
     return "" if v.lower() in _UNSET else v
 
 
+def provider_mode() -> str:
+    return os.environ.get("PSEUDO_DOMO_PROVIDER", "fixture").strip().lower()
+
+
 @lru_cache(maxsize=1)
 def get_provider() -> DomoProvider:
-    mode = os.environ.get("PSEUDO_DOMO_PROVIDER", "fixture").lower()
+    mode = provider_mode()
+    if mode == "snapshot":
+        from ..providers.snapshot_provider import SnapshotProvider
+        return SnapshotProvider()
     if mode == "live":
         from ..providers.live_provider import LiveProvider
         return LiveProvider(

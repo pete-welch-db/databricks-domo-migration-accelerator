@@ -8,7 +8,8 @@
 #      (identity federation needs membership_role=DATABRICKS_SUPERUSER, which a
 #      bundle database resource does not grant)
 #   4. databricks bundle run      (starts the console with the bundle's env)
-#   5. (--with-mcp) deploys the optional MCP app from its own synced folder
+#   5. (--with-mcp) deploys the optional MCP app from its own synced folder,
+#      attached to the same Lakebase instance and reading the stored Domo snapshot
 #
 # Re-run any time: every step is idempotent.
 #
@@ -21,7 +22,8 @@
 #   --instance     Domo instance subdomain, e.g. "acme" for acme.domo.com
 #   --set-creds    re-prompt for all three Domo credentials (rotate / replace placeholders)
 #   --llm          model serving endpoint for LLM recommendations (default databricks-claude-sonnet-5)
-#   --with-mcp     also deploy the MCP app (name mcp-<console name>, for Genie Code / Claude Code)
+#   --with-mcp     also deploy the MCP app (name mcp-<console name>, for Genie Code / Claude Code);
+#                  it reads the console's Lakebase record, so no Domo credentials of its own
 #
 # Requires: Databricks CLI >= 0.270 authenticated to the target workspace
 # (databricks auth login --host <workspace-url> --profile <name>), and jq.
@@ -30,7 +32,7 @@ set -euo pipefail
 PROFILE="" TARGET="dev" PROVIDER="fixture" INSTANCE="none" SCOPE="domo-migration"
 SET_CREDS=0 WITH_MCP=0 LLM=""
 
-usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -p|--profile)  PROFILE="$2"; shift 2 ;;
@@ -104,37 +106,47 @@ for _ in $(seq 1 60); do
   [[ "$state" == "AVAILABLE" ]] && break
   echo "  instance state: $state (waiting)"; sleep 10
 done
-SP=$("${DB[@]}" apps get "$APP" -o json | jq -r '.service_principal_client_id')
-role=$("${DB[@]}" api get "/api/2.0/database/instances/$INST/roles/$SP" 2>/dev/null || true)
-if [[ "$(jq -r '.membership_role // empty' <<<"$role" 2>/dev/null)" == "DATABRICKS_SUPERUSER" ]]; then
-  echo "  role $SP already federated"
-else
-  # A plain role (e.g. created by the app's database resource) blocks OAuth
-  # login; replace it with a federated one.
-  [[ -n "$role" ]] && "${DB[@]}" api delete "/api/2.0/database/instances/$INST/roles/$SP" >/dev/null 2>&1 || true
-  "${DB[@]}" api post "/api/2.0/database/instances/$INST/roles" --json \
-    "{\"name\":\"$SP\",\"identity_type\":\"SERVICE_PRINCIPAL\",\"membership_role\":\"DATABRICKS_SUPERUSER\"}" >/dev/null
-  echo "  role $SP created (DATABRICKS_SUPERUSER)"
-fi
+# Federated login role for an app's service principal (shared by console + MCP).
+ensure_role() {  # app name
+  local sp role
+  sp=$("${DB[@]}" apps get "$1" -o json | jq -r '.service_principal_client_id')
+  role=$("${DB[@]}" api get "/api/2.0/database/instances/$INST/roles/$sp" 2>/dev/null || true)
+  if [[ "$(jq -r '.membership_role // empty' <<<"$role" 2>/dev/null)" == "DATABRICKS_SUPERUSER" ]]; then
+    echo "  role $sp ($1) already federated"
+  else
+    # A plain role (e.g. created by the app's database resource) blocks OAuth
+    # login; replace it with a federated one.
+    [[ -n "$role" ]] && "${DB[@]}" api delete "/api/2.0/database/instances/$INST/roles/$sp" >/dev/null 2>&1 || true
+    "${DB[@]}" api post "/api/2.0/database/instances/$INST/roles" --json \
+      "{\"name\":\"$sp\",\"identity_type\":\"SERVICE_PRINCIPAL\",\"membership_role\":\"DATABRICKS_SUPERUSER\"}" >/dev/null
+    echo "  role $sp ($1) created (DATABRICKS_SUPERUSER)"
+  fi
+}
+ensure_role "$APP"
 
 # --- 4. start the console (bundle run applies the bundle's env; plain `apps deploy` would not)
 step "Starting $APP"
 "${DB[@]}" bundle run console "${VARS[@]}"
 
 # --- 5. optional MCP app ----------------------------------------------------------
+# The MCP server reads the migration record from the SAME Lakebase instance as
+# the console: the Domo snapshot each console scan saves, plus every decision,
+# mapping and build status. It runs in snapshot mode, so it holds no Domo
+# credentials of its own; refresh it by re-scanning in the console.
 if [[ $WITH_MCP -eq 1 ]]; then
   MCP="mcp-${APP#mcp-}"; MCP="${MCP:0:30}"
   ME=$("${DB[@]}" current-user me -o json | jq -r '.userName')
   WS="/Workspace/Users/$ME/$MCP"
-  step "MCP app $MCP (source $WS)"
-  sec() { printf '{"name":"%s","secret":{"scope":"%s","key":"%s","permission":"READ"}}' "$1" "$SCOPE" "$1"; }
-  spec=$(printf '{"name":"%s","description":"Domo migration accelerator MCP server","resources":[%s,%s,%s]}' \
-    "$MCP" "$(sec domo-client-id)" "$(sec domo-client-secret)" "$(sec domo-developer-token)")
+  step "MCP app $MCP (source $WS, Lakebase $INST, snapshot mode)"
+  spec=$(printf '{"name":"%s","description":"Domo migration accelerator MCP server (reads the Lakebase migration record)","resources":[{"name":"lakebase","database":{"instance_name":"%s","database_name":"databricks_postgres","permission":"CAN_CONNECT_AND_CREATE"}}]}' \
+    "$MCP" "$INST")
   if "${DB[@]}" apps get "$MCP" >/dev/null 2>&1; then
     "${DB[@]}" apps update "$MCP" --json "$spec" >/dev/null
   else
     "${DB[@]}" apps create --json "$spec" >/dev/null
   fi
+  # Attaching the database resource can create a plain role; (re)federate it.
+  ensure_role "$MCP"
   "${DB[@]}" sync . "$WS" --full --exclude .venv --exclude .git --exclude __pycache__ \
     --exclude generated --exclude .pytest_cache --exclude out >/dev/null
   tmp=$(mktemp)
@@ -143,12 +155,9 @@ command: ["python", "-m", "pseudo_domo_mcp.server"]
 env:
   - {name: PSEUDO_DOMO_TRANSPORT, value: "http"}
   - {name: PORT, value: "8000"}
-  - {name: PSEUDO_DOMO_PROVIDER, value: "$PROVIDER"}
-  - {name: PSEUDO_DOMO_STORE_BACKEND, value: "local"}
-  - {name: DOMO_INSTANCE, value: "$INSTANCE"}
-  - {name: DOMO_CLIENT_ID, valueFrom: domo-client-id}
-  - {name: DOMO_CLIENT_SECRET, valueFrom: domo-client-secret}
-  - {name: DOMO_DEVELOPER_TOKEN, valueFrom: domo-developer-token}
+  - {name: PSEUDO_DOMO_PROVIDER, value: "snapshot"}
+  - {name: PSEUDO_DOMO_STORE_BACKEND, value: "lakebase"}
+  - {name: PSEUDO_DOMO_LAKEBASE_INSTANCE, value: "$INST"}
 YAML
   "${DB[@]}" workspace import "$WS/app.yaml" --file "$tmp" --format RAW --overwrite
   rm -f "$tmp"

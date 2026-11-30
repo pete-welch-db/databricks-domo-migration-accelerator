@@ -105,6 +105,25 @@ Config is reachable anytime via **⚙ Config**.
 | `lakeflow_feasibility` | Score each source system GREEN/AMBER/RED for **Lakeflow Connect** ingestion + recommended pattern. |
 | `transpile_lineage` | 6-agent transpiler → medallion Spark SQL + folded Beast Modes + repoint plan + reconcile gate. |
 | `migration_plan` | Aggregate all of the above into a prioritized, value-driven **wave plan**. |
+| `snapshot_status` | Which stored Domo snapshot the tools are reading (id, capture time, source, counts, complete/partial). Call it first from Genie Code. |
+| `snapshot_refresh` | Capture a fresh snapshot (only when the server reads Domo directly; in snapshot mode, re-scan from the console). |
+| `migration_record` | Decisions and progress recorded against the estate: disposition, wave, mapping, build/deploy status, bundles — per asset or rolled up. |
+
+### The stored migration record (Lakebase)
+
+Every full scan in the console (Connect & Scan / Re-scan) saves the **raw Domo
+API output** as a snapshot in the state store: the census (datasets, dataflows,
+cards, pages), the activity log, per-flow run history, and each flow's
+transform triplet (Magic ETL / SQL body + output schema + Beast Modes). Capture
+runs in the background, so the scan never waits on it, and a partial read (e.g.
+no developer token) is saved with its errors rather than dropped. Uploaded
+Magic ETL JSON is stored there too.
+
+The MCP server runs with `PSEUDO_DOMO_PROVIDER=snapshot`: it replays the latest
+snapshot from the same Lakebase instance and reads the same decisions, so a
+Genie Code session starts from the real assessment, with no Domo credentials
+in the MCP app. Set `PSEUDO_DOMO_SNAPSHOT_TRIPLETS=0` to skip triplet capture on
+very large tenants. Design detail: [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Requirements
 
@@ -164,7 +183,7 @@ Set in the web console's **⚙ Config** panel or via env (persisted to
 | `pipeline_language` | `sql` or `python` — the SDP source language. Overridable per asset. |
 | `industry_models` | Which Databricks Industry Data Model(s) to draft-map onto (universal; references the open-source repo). Multi-select. |
 | `databricks_profile` | Databricks CLI profile (`databricks auth login`). Empty = write bundle files only; set = deploy for real. OAuth handled by the CLI; no workspace secret stored. |
-| `domo_provider` | `fixture` (offline) or `live` (Domo REST). |
+| `domo_provider` | `fixture` (offline), `live` (Domo REST), or `snapshot` (replay the last stored scan; env `PSEUDO_DOMO_PROVIDER`). |
 | `domo_client_id` + `DOMO_CLIENT_SECRET` (env) | Domo OAuth2 client_credentials. The **secret** is read from the environment, never written to config. |
 | `store_backend` + `lakebase_instance` | State persistence: `local` (JSON file, default) or `lakebase` (Databricks Postgres) for durable, shared scan history / migration status / bundle registry / saved config. As an App these come from env (`PSEUDO_DOMO_STORE_BACKEND` / `PSEUDO_DOMO_LAKEBASE_INSTANCE`). |
 | `llm_endpoint` (+ `DATABRICKS_TOKEN` env locally) | **Optional** LLM enhancement via a Databricks model serving endpoint (e.g. `databricks-claude-sonnet-5`). Off by default — the tool stays fully deterministic and offline; when set, the LLM only *augments* (governance rationale, mapping second-opinion, SQL-flow / Beast-Mode drafts) and always falls back. Locally authenticates with `DATABRICKS_TOKEN`; in an App with the service-principal token (no static token). |
@@ -300,8 +319,11 @@ databricks workspace import $WS/app.yaml --file deploy/mcp.app.yaml \
 databricks apps deploy mcp-domo-migration --source-code-path $WS -p $P
 ```
 
-The MCP app uses `store_backend=local` (assessment tools are stateless), so its
-service principal needs **no** Lakebase role.
+The MCP app reads the console's Lakebase record (`PSEUDO_DOMO_PROVIDER=snapshot`,
+`PSEUDO_DOMO_STORE_BACKEND=lakebase`), so attach the console's Lakebase instance
+as a **Database** resource and federate the MCP app's service principal as a
+`DATABRICKS_SUPERUSER` role, exactly as for the console. `deploy.sh --with-mcp`
+does both. It needs no Domo secrets.
 
 ### Deploy gotchas
 
@@ -371,6 +393,8 @@ tests/                 end-to-end pytest
 
 - **[docs/GUIDE.md](docs/GUIDE.md)** — install, the full Assess → Rationalize →
   Convert → Reconcile workflow, the MCP tool + REST reference, and going live.
+- **[docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)** — what it must do, with IDs, status and acceptance criteria.
+- **[docs/DESIGN.md](docs/DESIGN.md)** — architecture, store and snapshot design, MCP wiring, deployment, open questions.
 - **[docs/FAQ.md](docs/FAQ.md)** — what it is, how it relates to Lakebridge,
   scoring/usage, dispositions & surfaces, orchestration, estimation, and more.
 

@@ -13,9 +13,13 @@ env:
     value: "http"
   - name: PORT
     value: "8000"
+  # Replay the Domo snapshot the console's last scan saved to Lakebase, so this
+  # app needs no Domo credentials. Attach the console's Lakebase instance as a
+  # Database resource and federate this app's service principal as a
+  # DATABRICKS_SUPERUSER role (deploy/deploy.sh --with-mcp does both).
   - name: PSEUDO_DOMO_PROVIDER
-    value: "fixture"
-  # MCP tools are assessment-only; keep state ephemeral (no Lakebase role needed
-  # for this app's service principal).
+    value: "snapshot"
   - name: PSEUDO_DOMO_STORE_BACKEND
-    value: "local"
+    value: "lakebase"
+  - name: PSEUDO_DOMO_LAKEBASE_INSTANCE
+    value: "domo-migration"   # set to your instance name
