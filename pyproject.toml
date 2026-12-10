@@ -8,7 +8,7 @@ license = { text = "Apache-2.0" }
 keywords = ["domo", "databricks", "mcp", "migration", "lakeflow", "etl"]
 dependencies = [
     "fastmcp>=2.0.0",
-    "fastapi>=0.110",
+    "fastapi==0.139.2",  # 0.165 native telemetry breaks vs opentelemetry-api 1.46 (500 on every request)
     "uvicorn[standard]>=0.29",
     "python-multipart>=0.0.9",   # FastAPI file uploads (manual Magic ETL JSON)
     "databricks-sdk==0.137.0",   # Lakebase creds + App SP auth (w.database API)
