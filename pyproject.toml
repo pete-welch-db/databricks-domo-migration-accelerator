@@ -38,6 +38,7 @@ packages = [
 
 [tool.setuptools.package-data]
 "pseudo_domo_mcp.webapp" = ["static/*"]
+"pseudo_domo_mcp.core.generators.templates" = ["*.tmpl"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
