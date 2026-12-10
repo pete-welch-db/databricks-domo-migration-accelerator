@@ -1,5 +1,6 @@
 """Getting data out of Domo: classification, landing runner, generated artifacts."""
 
+import importlib.machinery
 import importlib.util
 import io
 import json
@@ -13,11 +14,12 @@ from pseudo_domo_mcp.providers.demo_provider import DemoProvider
 from pseudo_domo_mcp.providers.fixture_provider import FixtureProvider
 
 RUNNER = os.path.join(os.path.dirname(extract.__file__), "generators", "templates",
-                      "domo_extract_runner.py")
+                      "domo_extract_runner.py.tmpl")
 
 
 def _runner():
-    spec = importlib.util.spec_from_file_location("domo_extract_runner", RUNNER)
+    loader = importlib.machinery.SourceFileLoader("domo_extract_runner", RUNNER)
+    spec = importlib.util.spec_from_loader("domo_extract_runner", loader)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

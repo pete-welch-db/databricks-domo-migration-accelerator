@@ -245,7 +245,7 @@ def _readme(xp: Dict[str, Any]) -> str:
 
 def render(xp: Dict[str, Any]) -> Dict[str, str]:
     here = os.path.dirname(os.path.abspath(__file__))
-    runner = open(os.path.join(here, "generators", "templates", "domo_extract_runner.py"),
+    runner = open(os.path.join(here, "generators", "templates", "domo_extract_runner.py.tmpl"),  # .tmpl: a .py with the notebook header syncs as a NOTEBOOK (extension dropped)
                   encoding="utf-8").read()
     payload = {k: v for k, v in xp.items() if k != "summary"}
     return {"extract/datasets.json": json.dumps(payload, indent=2, default=str),
